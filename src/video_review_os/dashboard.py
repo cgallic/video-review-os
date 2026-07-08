@@ -10,12 +10,29 @@ from .config import VideoReviewConfig
 from .utils import atomic_write_json, atomic_write_text, ensure_dir, read_json, utc_now_iso
 
 
+def _load_watcher_state(projects_dir: Path) -> dict[str, Any] | None:
+    state_path = projects_dir / "watcher_state.json"
+    if not state_path.exists():
+        return None
+    try:
+        return read_json(state_path)
+    except Exception:
+        return None
+
+
 def build_dashboard(config: VideoReviewConfig, project_dirs: list[Path] | None = None) -> tuple[Path, Path]:
-    projects = project_dirs or sorted(path for path in config.paths.projects_dir.iterdir() if path.is_dir())
+    projects_dir = config.paths.projects_dir
+    if projects_dir.exists():
+        all_project_dirs = sorted(path for path in projects_dir.iterdir() if path.is_dir())
+    else:
+        all_project_dirs = []
+    projects = project_dirs or all_project_dirs
+    watcher_state = _load_watcher_state(projects_dir)
     data = {
         "schema_version": "video_review_os.dashboard.v1",
         "created_at": utc_now_iso(),
         "review_only": True,
+        "watcher": watcher_state,
         "projects": [_project_summary(project) for project in projects if (project / "source.json").exists()],
     }
     ensure_dir(config.paths.dashboard_dir)
@@ -138,15 +155,39 @@ def dashboard_html(data: dict[str, Any]) -> str:
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Video Review OS Dashboard</title>
+  <title>Video Review OS</title>
   <style>
     :root {{ color-scheme: light dark; font-family: Inter, system-ui, -apple-system, sans-serif; }}
     body {{ margin: 0; background: #f7f7f4; color: #1d1d1b; }}
     main {{ max-width: 1120px; margin: 0 auto; padding: 24px 14px 48px; }}
-    h1 {{ font-size: 24px; margin: 0 0 6px; }}
+    header {{ display: flex; align-items: baseline; gap: 12px; margin-bottom: 4px; }}
+    h1 {{ font-size: 24px; margin: 0; }}
     h2 {{ font-size: 18px; margin: 28px 0 10px; }}
     h3 {{ font-size: 15px; margin: 18px 0 6px; color: #5b5d57; text-transform: uppercase; letter-spacing: 0.04em; }}
     .meta {{ color: #5b5d57; font-size: 14px; margin-bottom: 18px; }}
+    .refresh-btn {{ margin-left: auto; background: none; border: 1px solid #c9c9c1; border-radius: 6px;
+                    padding: 4px 10px; font-size: 13px; cursor: pointer; color: inherit; }}
+    .refresh-btn:hover {{ background: #eeeee8; }}
+
+    /* Queue panel */
+    .queue-panel {{ background: #fff; border: 1px solid #d8d8d1; border-radius: 8px; padding: 14px; margin-bottom: 24px; }}
+    .queue-empty {{ color: #5b5d57; font-size: 14px; }}
+    .queue-grid {{ display: grid; gap: 6px; }}
+    .queue-row {{ display: flex; gap: 8px; align-items: center; font-size: 14px; padding: 6px 8px;
+                  border-radius: 6px; }}
+    .queue-row .filename {{ flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }}
+    .status-queued    {{ background: #f1f1ec; }}
+    .status-processing{{ background: #fff4d6; }}
+    .status-done      {{ background: #e8f5ec; }}
+    .status-error     {{ background: #f8e4e1; }}
+    .spinner {{ display: inline-block; width: 12px; height: 12px; border: 2px solid #c9c9c1;
+                border-top-color: #2563eb; border-radius: 50%; animation: spin 0.8s linear infinite; }}
+    @keyframes spin {{ to {{ transform: rotate(360deg); }} }}
+    .dot-queued {{ color: #888; font-size: 16px; line-height: 1; }}
+    .dot-done   {{ color: #2a8a4a; font-size: 16px; line-height: 1; }}
+    .dot-error  {{ color: #c0392b; font-size: 16px; line-height: 1; }}
+
+    /* Project cards */
     .clip {{ background: #fff; border: 1px solid #d8d8d1; border-radius: 8px; padding: 14px; margin: 12px 0; }}
     .assembly {{ border-left: 4px solid #2563eb; }}
     .rejected {{ margin: 12px 0; opacity: 0.85; }}
@@ -158,34 +199,108 @@ def dashboard_html(data: dict[str, Any]) -> str:
     .frame-placeholder {{ display: grid; place-items: center; min-height: 78px; border: 1px dashed #c9c9c1; border-radius: 6px; color: #5b5d57; font-size: 12px; }}
     .visual {{ margin: 10px 0; }}
     .visual img {{ width: 100%; max-width: 520px; aspect-ratio: 16 / 9; object-fit: contain; border-radius: 6px; border: 1px solid #d8d8d1; background: #111827; }}
-    .decision-keep {{ background: #e8f5ec; }}
-    .decision-trim {{ background: #fff4d6; }}
+    .decision-keep   {{ background: #e8f5ec; }}
+    .decision-trim   {{ background: #fff4d6; }}
     .decision-review {{ background: #e8eef8; }}
     .decision-reject {{ background: #f8e4e1; }}
     p {{ line-height: 1.45; }}
     details {{ margin-top: 8px; }}
     pre {{ white-space: pre-wrap; word-break: break-word; background: #f1f1ec; padding: 10px; border-radius: 6px; }}
+
     @media (prefers-color-scheme: dark) {{
       body {{ background: #171816; color: #f4f4ee; }}
       .meta {{ color: #b8bbb2; }}
-      .clip {{ background: #22231f; border-color: #44463f; }}
+      .clip, .queue-panel {{ background: #22231f; border-color: #44463f; }}
       pre {{ background: #171816; }}
       .frames img {{ border-color: #44463f; background: #171816; }}
       .frame-placeholder {{ border-color: #44463f; color: #b8bbb2; }}
       .visual img {{ border-color: #44463f; }}
+      .refresh-btn {{ border-color: #44463f; }}
+      .refresh-btn:hover {{ background: #2c2d29; }}
+      .status-queued {{ background: #2c2d29; }}
+      .status-processing {{ background: #3a320e; }}
+      .status-done {{ background: #0e2e18; }}
+      .status-error {{ background: #2e100e; }}
     }}
   </style>
 </head>
 <body>
 <main>
-  <h1>Video Review OS</h1>
-  <div class="meta">Review-only dashboard. Nothing here publishes or moves files to a platform.</div>
+  <header>
+    <h1>Video Review OS</h1>
+    <button class="refresh-btn" onclick="location.reload()">Refresh</button>
+  </header>
+  <div class="meta" id="meta-line">Review-only. Nothing here publishes or moves files to a platform.</div>
   <div id="app" data-json="{payload}"></div>
 </main>
 <script>
 const root = document.getElementById('app');
 const data = JSON.parse(root.dataset.json);
-root.innerHTML = data.projects.map(project => {{
+
+// --- auto-refresh when processing is active ---
+(function () {{
+  const w = data.watcher;
+  if (!w) return;
+  const videos = Object.values(w.videos || {{}});
+  const active = videos.some(v => v.status === 'queued' || v.status === 'processing');
+  if (active) {{
+    // refresh every 8s while something is in flight
+    setTimeout(() => location.reload(), 8000);
+  }}
+}})();
+
+// --- watcher panel ---
+const watcher = data.watcher;
+let watcherHtml = '';
+if (watcher) {{
+  const videos = Object.values(watcher.videos || {{}});
+  const scannedAt = watcher.last_scan_at ? `Last scan: ${{escapeHtml(watcher.last_scan_at)}}` : '';
+  const processing = videos.filter(v => v.status === 'processing').length;
+  const queued = videos.filter(v => v.status === 'queued').length;
+  const done = videos.filter(v => v.status === 'done').length;
+  const errors = videos.filter(v => v.status === 'error').length;
+
+  let rows = '';
+  if (videos.length === 0) {{
+    rows = '<div class="queue-empty">No videos seen yet. Drop a file or folder into the watch directory to begin.</div>';
+  }} else {{
+    // Show in-flight first, then recent done/error, then older done
+    const sorted = [...videos].sort((a, b) => {{
+      const order = {{ processing: 0, queued: 1, error: 2, done: 3 }};
+      return (order[a.status] ?? 9) - (order[b.status] ?? 9);
+    }});
+    rows = '<div class="queue-grid">' + sorted.map(v => {{
+      const name = escapeHtml(v.path.split('/').pop() || v.path);
+      let icon = '';
+      if (v.status === 'processing') icon = '<span class="spinner"></span>';
+      else if (v.status === 'queued') icon = '<span class="dot-queued">○</span>';
+      else if (v.status === 'done') icon = '<span class="dot-done">✓</span>';
+      else if (v.status === 'error') icon = '<span class="dot-error">✗</span>';
+      const badge = `<span class="pill status-${{escapeHtml(v.status)}}">${{escapeHtml(v.status)}}</span>`;
+      const proj = v.project_id ? `<span class="pill">${{escapeHtml(v.project_id)}}</span>` : '';
+      const err = v.error ? `<span style="color:#c0392b;font-size:12px;">${{escapeHtml(v.error)}}</span>` : '';
+      return `<div class="queue-row status-${{escapeHtml(v.status)}}">${{icon}}<span class="filename">${{name}}</span>${{badge}}${{proj}}${{err}}</div>`;
+    }}).join('') + '</div>';
+  }}
+  const summary = [
+    processing ? `<strong>${{processing}}</strong> processing` : null,
+    queued ? `<strong>${{queued}}</strong> queued` : null,
+    done ? `<strong>${{done}}</strong> done` : null,
+    errors ? `<strong>${{errors}}</strong> error` : null,
+  ].filter(Boolean).join(' · ') || 'No videos yet';
+
+  watcherHtml = `
+    <h3>File drop queue</h3>
+    <div class="queue-panel">
+      <div class="meta" style="margin-bottom:10px">${{summary}}${{scannedAt ? ` &nbsp;·&nbsp; ${{scannedAt}}` : ''}}</div>
+      ${{rows}}
+    </div>
+  `;
+  document.getElementById('meta-line').textContent =
+    'Review-only. Drop videos into the watch folder to begin. Dashboard auto-refreshes while processing.';
+}}
+
+root.innerHTML = watcherHtml + data.projects.map(project => {{
   const visible = project.candidates.filter(c => c.decision !== 'reject');
   const rejected = project.candidates.filter(c => c.decision === 'reject');
   const assemblies = project.assemblies || [];
