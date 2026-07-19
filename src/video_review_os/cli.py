@@ -10,6 +10,7 @@ from .assembly import build_assemblies
 from .captions import build_assembly_captions, write_project_captions
 from .clip_select import select_project_clips
 from .config import VideoReviewConfig, write_example_config
+from .content_export import EXPORT_FORMATS, export_ad_brief, export_brain, export_hooks, export_kai_brief, export_quotes
 from .copy import draft_project_copy
 from .dashboard import build_dashboard
 from .dedupe import DEDUPE_DIMENSIONS, best_quotes, dedupe_library, dedupe_project
@@ -355,6 +356,28 @@ def main(argv: list[str] | None = None) -> int:
                 continue
             print(entry["path"])
         print(manifest_path)
+        return 0
+
+    if args.command in {"export-quotes", "export-hooks"}:
+        project_dir = resolve_project(args.project, config)
+        exporter = export_quotes if args.command == "export-quotes" else export_hooks
+        try:
+            print(exporter(project_dir, fmt=args.format))
+        except ValueError as error:
+            print(f"{args.command}: {error}", file=sys.stderr)
+            return 1
+        return 0
+
+    if args.command == "export-ad-brief":
+        print(export_ad_brief(resolve_project(args.project, config)))
+        return 0
+
+    if args.command == "export-brain":
+        print(export_brain(resolve_project(args.project, config)))
+        return 0
+
+    if args.command == "export-kai-brief":
+        print(export_kai_brief(resolve_project(args.project, config)))
         return 0
 
     if args.command == "render-assemblies":
@@ -732,6 +755,33 @@ def build_parser() -> argparse.ArgumentParser:
     )
     export_edl_cmd.add_argument("project")
     export_edl_cmd.add_argument("--assembly", default=None, help="Export only this assembly id")
+
+    export_quotes_cmd = sub.add_parser(
+        "export-quotes", help="Export approved/used quotes as evidence-backed content (local file only, never publishes)"
+    )
+    export_quotes_cmd.add_argument("project")
+    export_quotes_cmd.add_argument("--format", choices=list(EXPORT_FORMATS), default="markdown")
+
+    export_hooks_cmd = sub.add_parser(
+        "export-hooks", help="Export hook-intent evidence-backed content (local file only, never publishes)"
+    )
+    export_hooks_cmd.add_argument("project")
+    export_hooks_cmd.add_argument("--format", choices=list(EXPORT_FORMATS), default="markdown")
+
+    export_ad_brief_cmd = sub.add_parser(
+        "export-ad-brief", help="Export a creative ad brief grouped by intent (local file only, markdown)"
+    )
+    export_ad_brief_cmd.add_argument("project")
+
+    export_brain_cmd = sub.add_parser(
+        "export-brain", help="Export a machine-readable evidence bundle for Brain (local file only, JSON)"
+    )
+    export_brain_cmd.add_argument("project")
+
+    export_kai_brief_cmd = sub.add_parser(
+        "export-kai-brief", help="Export a content brief for Kai CMO workflows (local file only, markdown)"
+    )
+    export_kai_brief_cmd.add_argument("project")
 
     render_assemblies_cmd = sub.add_parser(
         "render-assemblies", help="Render the auto-generated assembly drafts (reject never renders)"
