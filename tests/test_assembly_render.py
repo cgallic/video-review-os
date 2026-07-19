@@ -3,7 +3,13 @@ import json
 from dataclasses import replace
 
 from video_review_os.config import VideoReviewConfig
-from video_review_os.render import _build_assembly_filtergraph, _wrap_card_text, plan_assembly_render, render_assemblies
+from video_review_os.render import (
+    _build_assembly_filtergraph,
+    _source_has_audio,
+    _wrap_card_text,
+    plan_assembly_render,
+    render_assemblies,
+)
 
 
 def test_wrap_card_text_wraps_and_caps_lines():
@@ -44,6 +50,47 @@ def test_filtergraph_burns_captions_and_mixes_music(tmp_path):
     assert "subtitles=" in fc and "force_style=" in fc
     assert "amix=inputs=2" in fc
     assert audio_out == "[outa]"
+
+
+def test_filtergraph_synthesizes_silence_for_audioless_source(tmp_path):
+    plan = {
+        "source_has_audio": False,
+        "segments": [
+            {"kind": "source", "start": 0.0, "duration": 5.0, "intermediate": str(tmp_path / "s1.mp4"), "caption_path": str(tmp_path / "none.srt")},
+            {"kind": "card", "duration": 1.6, "text": "Hi", "intermediate": str(tmp_path / "s2.mp4")},
+            {"kind": "source", "start": 10.0, "duration": 4.0, "intermediate": str(tmp_path / "s3.mp4"), "caption_path": str(tmp_path / "none.srt")},
+        ],
+    }
+    inputs, fc, _audio = _build_assembly_filtergraph(tmp_path / "v.mp4", plan, VideoReviewConfig(), False)
+    # Source inputs 0 and 3 have no audio stream; the graph must never reference them.
+    assert "[0:a]" not in fc and "[3:a]" not in fc
+    assert fc.count("anullsrc") == 2  # one silent lane per audio-less source segment
+    assert "atrim=duration=5.000" in fc and "atrim=duration=4.000" in fc
+    assert "concat=n=3:v=1:a=1[cv][ca]" in fc  # still one single-pass graph
+    assert inputs.count("-ss") == 2
+
+
+def test_filtergraph_defaults_to_source_audio_when_flag_absent(tmp_path):
+    plan = {"segments": [{"kind": "source", "start": 0.0, "duration": 5.0, "intermediate": str(tmp_path / "s1.mp4"), "caption_path": str(tmp_path / "none.srt")}]}
+    _inputs, fc, _audio = _build_assembly_filtergraph(tmp_path / "v.mp4", plan, VideoReviewConfig(), False)
+    assert "[0:a]aresample" in fc
+    assert "anullsrc" not in fc
+
+
+def test_source_has_audio_prefers_recorded_media_facts(tmp_path):
+    config = VideoReviewConfig()
+    silent_facts = {"ok": True, "audio": {"codec": None, "sample_rate": None, "channels": None}}
+    voiced_facts = {"ok": True, "audio": {"codec": "aac", "sample_rate": 48000, "channels": 2}}
+    assert _source_has_audio(silent_facts, tmp_path / "v.mp4", config) is False
+    assert _source_has_audio(voiced_facts, tmp_path / "v.mp4", config) is True
+
+
+def test_source_has_audio_defaults_true_when_facts_and_probe_unavailable(tmp_path):
+    from dataclasses import replace
+
+    config = VideoReviewConfig()
+    config = replace(config, media=replace(config.media, ffprobe_path="ffprobe-not-installed-anywhere"))
+    assert _source_has_audio(None, tmp_path / "missing.mp4", config) is True
 
 
 def test_filtergraph_blur_mode_has_no_black_bars(tmp_path):

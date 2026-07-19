@@ -310,8 +310,9 @@ def build_assemblies(project_dir: Path, config: VideoReviewConfig) -> Path:
     media_duration = (source.get("media") or {}).get("duration_seconds")
     cards_dir = project_dir / "assemblies" / "cards"
     assemblies: list[dict[str, Any]] = []
+    dropped_summaries: list[dict[str, Any]] = []
     for entry in storyboard.get("assemblies", []):
-        assembly = _resolve_assembly(
+        assembly, dropped = _resolve_assembly(
             entry,
             candidates_by_id,
             config,
@@ -322,6 +323,10 @@ def build_assemblies(project_dir: Path, config: VideoReviewConfig) -> Path:
         )
         if assembly is not None:
             assemblies.append(assembly)
+        # Nothing disappears without a trace: any drop (or a whole assembly failing to
+        # resolve) is recorded at the artifact level even when no assembly survives.
+        if dropped["dropped_missing_clip_ids"] or dropped["dropped_reject_clip_ids"] or not dropped["resolved"]:
+            dropped_summaries.append(dropped)
 
     # Edits addressed at an assembly_id that produced no assembly are stale, not lost:
     # record them so a human can see why their edit did nothing.
@@ -345,6 +350,7 @@ def build_assemblies(project_dir: Path, config: VideoReviewConfig) -> Path:
         },
         "assemblies": assemblies,
         "unmatched_edits": orphaned_edits,
+        "dropped": dropped_summaries,
     }
     out = project_dir / "assemblies.json"
     atomic_write_json(out, artifact)
@@ -359,12 +365,17 @@ def _resolve_assembly(
     silence_intervals: list[dict[str, Any]] | None = None,
     edits: list[dict[str, Any]] | None = None,
     media_duration: float | None = None,
-) -> dict[str, Any] | None:
+) -> tuple[dict[str, Any] | None, dict[str, Any]]:
+    """Resolve one storyboard entry. Returns ``(assembly_or_none, dropped_summary)`` —
+    the summary always reports which ordered members were dropped (reject or missing)
+    and whether the entry survived, so the caller can record it even when the whole
+    assembly dissolves."""
     assembly_id = entry.get("assembly_id", "asm-000")
     ordering = entry.get("ordering") or entry.get("member_clip_ids") or []
     bridge_cards = {card.get("after_clip_id"): card for card in entry.get("bridge_cards", [])}
 
-    # Reject clips are never included as source. Drop unknown/rejected members up front.
+    # Reject clips are never included as source. Drop unknown/rejected members up front,
+    # but never silently: both kinds of drop are recorded on the assembly artifact.
     members = [
         candidates_by_id[clip_id]
         for clip_id in ordering
@@ -375,8 +386,15 @@ def _resolve_assembly(
         for clip_id in ordering
         if clip_id in candidates_by_id and str(candidates_by_id[clip_id].get("decision", "")).lower() == "reject"
     ]
+    dropped_missing = [clip_id for clip_id in ordering if clip_id not in candidates_by_id]
+    dropped_summary = {
+        "assembly_id": assembly_id,
+        "dropped_reject_clip_ids": dropped_reject,
+        "dropped_missing_clip_ids": dropped_missing,
+        "resolved": False,
+    }
     if not members:
-        return None
+        return None, dropped_summary
 
     segments: list[dict[str, Any]] = []
     applied_ops: list[dict[str, Any]] = []
@@ -425,7 +443,7 @@ def _resolve_assembly(
 
     source_segments = [seg for seg in segments if seg.get("kind") == "source"]
     if not source_segments:
-        return None
+        return None, dropped_summary
 
     total_duration = sum(
         (float(seg["end"]) - float(seg["start"])) if seg["kind"] == "source" else float(seg.get("duration", 0.0))
@@ -439,6 +457,7 @@ def _resolve_assembly(
         "source_clip_ids": source_clip_ids,
         "member_decisions": member_decisions,
         "dropped_reject_clip_ids": dropped_reject,
+        "dropped_missing_clip_ids": dropped_missing,
         "segments": segments,
         "applied_ops": applied_ops,
         "unresolved_ops": unresolved_ops,
@@ -451,7 +470,8 @@ def _resolve_assembly(
         "auto_publish_enabled": False,
     }
     assembly["assembly_signature"] = assembly_signature(assembly)
-    return assembly
+    dropped_summary["resolved"] = True
+    return assembly, dropped_summary
 
 
 def _enforce_duration_cap(
