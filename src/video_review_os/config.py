@@ -35,6 +35,13 @@ class TranscriptionConfig:
 
 
 @dataclass(frozen=True)
+class DiarizationConfig:
+    provider: str = "none"  # none, generic-http
+    hosted_endpoint_env: str = "VIDEO_REVIEW_DIARIZE_ENDPOINT"
+    hosted_api_key_env: str = "VIDEO_REVIEW_DIARIZE_API_KEY"
+
+
+@dataclass(frozen=True)
 class GateConfig:
     keep_threshold: int = 80
     trim_threshold: int = 65
@@ -148,6 +155,7 @@ class VideoReviewConfig:
     paths: PathsConfig = field(default_factory=PathsConfig)
     media: MediaConfig = field(default_factory=MediaConfig)
     transcription: TranscriptionConfig = field(default_factory=TranscriptionConfig)
+    diarization: DiarizationConfig = field(default_factory=DiarizationConfig)
     gate: GateConfig = field(default_factory=GateConfig)
     copy: CopyConfig = field(default_factory=CopyConfig)
     tagging: TaggingConfig = field(default_factory=TaggingConfig)
@@ -168,6 +176,7 @@ class VideoReviewConfig:
             paths=_paths_config(raw.get("paths", {}), base),
             media=_section(MediaConfig, raw.get("media", {})),
             transcription=_section(TranscriptionConfig, raw.get("transcription", {})),
+            diarization=_section(DiarizationConfig, raw.get("diarization", {})),
             gate=_section(GateConfig, raw.get("quality_gate", {})),
             copy=_section(CopyConfig, raw.get("copy", {})),
             tagging=_tagging_config(raw.get("tagging", {})),
@@ -312,6 +321,13 @@ device = "cpu"
 compute_type = "int8"
 hosted_endpoint_env = "VIDEO_REVIEW_TRANSCRIBE_ENDPOINT"
 hosted_api_key_env = "VIDEO_REVIEW_TRANSCRIBE_API_KEY"
+
+[diarization]
+# Optional per-word speaker metadata (issue #14). Options: none, generic-http.
+# Existing transcripts without diarization remain valid either way.
+provider = "none"
+hosted_endpoint_env = "VIDEO_REVIEW_DIARIZE_ENDPOINT"
+hosted_api_key_env = "VIDEO_REVIEW_DIARIZE_API_KEY"
 
 [quality_gate]
 keep_threshold = 80

@@ -12,6 +12,7 @@ from .clip_select import select_project_clips
 from .config import VideoReviewConfig, write_example_config
 from .copy import draft_project_copy
 from .dashboard import build_dashboard
+from .diarization import assign_speaker_role, diarize_project, known_speakers, speaker_role_map
 from .export import export_assemblies
 from .ingest import discover_videos, ingest_many, ingest_video
 from .posting import create_assembly_post_queue, create_post_queue
@@ -61,13 +62,22 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "speech-search":
         project = resolve_project(args.project, config)
         try:
-            matches = search_transcript(project, args.query)
+            matches = search_transcript(project, args.query, speaker=args.speaker, speaker_role=args.speaker_role)
         except ValueError as error:
             print(f"speech-search: {error}", file=sys.stderr)
             return 1
-        hits_path = write_speech_hits(project, args.query, matches)
+        hits_path = write_speech_hits(project, args.query, matches, speaker=args.speaker, speaker_role=args.speaker_role)
         for idx, match in enumerate(matches, start=1):
-            print(f"speech-hit-{idx:03d}  {match['start']:.3f}-{match['end']:.3f}  {match['text']}")
+            speaker_bits = "  ".join(
+                bit
+                for bit in (
+                    f"speaker={match['speaker_id']}" if match.get("speaker_id") else "",
+                    f"role={match['speaker_role']}" if match.get("speaker_role") else "",
+                )
+                if bit
+            )
+            suffix = f"  [{speaker_bits}]" if speaker_bits else ""
+            print(f"speech-hit-{idx:03d}  {match['start']:.3f}-{match['end']:.3f}  {match['text']}{suffix}")
         print(f"{len(matches)} match(es)")
         print(hits_path)
         return 0
@@ -99,11 +109,43 @@ def main(argv: list[str] | None = None) -> int:
                     margin_before=margin_before,
                     margin_after=margin_after,
                     hit_index=args.hit,
+                    speaker=args.speaker,
+                    speaker_role=args.speaker_role,
                 )
         except ValueError as error:
             print(f"speech-clip: {error}", file=sys.stderr)
             return 1
         print(f"{candidate['clip_id']}  {candidate['start']:.3f}-{candidate['end']:.3f}  {candidate['decision']}")
+        return 0
+
+    if args.command == "diarize":
+        print(diarize_project(resolve_project(args.project, config), config))
+        return 0
+
+    if args.command == "speakers":
+        project = resolve_project(args.project, config)
+        from .utils import read_json as _read_json
+
+        transcript_path = project / "transcript.json"
+        transcript = _read_json(transcript_path) if transcript_path.exists() else {}
+        speakers = transcript.get("diarization", {}).get("speakers") or known_speakers(transcript)
+        roles = speaker_role_map(project)
+        if not speakers:
+            print("No diarized speakers. Run `diarize` first (requires a diarization provider).")
+        for speaker_id in speakers:
+            role = roles.get(speaker_id, "(unassigned)")
+            print(f"{speaker_id}  role={role}")
+        return 0
+
+    if args.command == "assign-speaker":
+        try:
+            path = assign_speaker_role(
+                resolve_project(args.project, config), args.speaker_id, args.role, label=args.label
+            )
+        except ValueError as error:
+            print(f"assign-speaker: {error}", file=sys.stderr)
+            return 1
+        print(path)
         return 0
 
     if args.command == "draft-copy":
@@ -346,6 +388,10 @@ def build_parser() -> argparse.ArgumentParser:
     speech_search = sub.add_parser("speech-search", help="Find a spoken phrase in the transcript; writes speech_hits.json")
     speech_search.add_argument("project")
     speech_search.add_argument("query")
+    speech_search.add_argument("--speaker", default=None, help="Restrict to a diarized speaker id (e.g. speaker_2)")
+    speech_search.add_argument(
+        "--speaker-role", default=None, help="Restrict to a speaker role assigned via `assign-speaker`"
+    )
 
     speech_clip = sub.add_parser(
         "speech-clip", help="Create a quality-gated clip candidate from a spoken phrase (reject never renders)"
@@ -362,6 +408,28 @@ def build_parser() -> argparse.ArgumentParser:
     speech_clip.add_argument("--margin-before", type=float, default=None, help="Lead margin seconds (overrides --margin)")
     speech_clip.add_argument("--margin-after", type=float, default=None, help="Trail margin seconds (overrides --margin)")
     speech_clip.add_argument("--hit", type=int, default=0, help="0-based index into the speech hits to use")
+    speech_clip.add_argument(
+        "--speaker", default=None, help="Restrict phrase hits to a diarized speaker id (e.g. speaker_2)"
+    )
+    speech_clip.add_argument(
+        "--speaker-role", default=None, help="Restrict phrase hits to a speaker role assigned via `assign-speaker`"
+    )
+
+    diarize = sub.add_parser(
+        "diarize", help="Assign speaker ids to transcript words via the configured diarization provider (optional)"
+    )
+    diarize.add_argument("project")
+
+    speakers = sub.add_parser("speakers", help="List diarized speaker ids and their assigned roles")
+    speakers.add_argument("project")
+
+    assign_speaker = sub.add_parser(
+        "assign-speaker", help="Manually assign or correct the role for a diarized speaker id"
+    )
+    assign_speaker.add_argument("project")
+    assign_speaker.add_argument("speaker_id")
+    assign_speaker.add_argument("role", help="Free-text role, e.g. customer, founder, agent, host")
+    assign_speaker.add_argument("--label", default=None, help="Optional human-readable name for this speaker")
 
     draft = sub.add_parser("draft-copy", help="Create draft copy sidecars")
     draft.add_argument("project")
