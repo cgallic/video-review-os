@@ -22,9 +22,14 @@ from pathlib import Path
 from typing import Any
 
 from .config import VideoReviewConfig
+from .edits import edits_for_assembly, load_assembly_edits
 from .silence import load_silence_intervals
-from .utils import atomic_write_json, ensure_dir, read_json, sha256_text, utc_now_iso
+from .utils import atomic_write_json, clamp, ensure_dir, read_json, sha256_text, utc_now_iso
 from .visuals import card_svg
+
+# Nudging an in/out point can never invert a range: the edit clamps so at least
+# this much of the segment survives (and stays within [0, media duration]).
+_NUDGE_MIN_GAP = 0.05
 
 
 def assembly_signature(assembly: dict[str, Any]) -> str:
@@ -54,6 +59,120 @@ def assembly_signature(assembly: dict[str, Any]) -> str:
                 )
             )
     return sha256_text("||".join(parts))
+
+
+def segment_uid_basis(segment: dict[str, Any]) -> str:
+    """The content identity a segment_uid hashes: source hash + pre-edit range for
+    source segments, (card_kind, text) for cards. Never an array index."""
+    if segment.get("kind") == "source":
+        return "S|{sha}|{start:.3f}|{end:.3f}".format(
+            sha=segment.get("source_sha256", ""),
+            start=float(segment.get("start", 0.0)),
+            end=float(segment.get("end", 0.0)),
+        )
+    return "C|{kind}|{text}".format(
+        kind=segment.get("card_kind", ""),
+        text=str(segment.get("text", "")),
+    )
+
+
+def _assign_segment_uids(segments: list[dict[str, Any]]) -> None:
+    """Stamp every segment with a stable ``segment_uid`` (first 12 hex of sha256 of
+    its content basis). Called BEFORE human edit ops are applied, so a nudged
+    segment keeps its uid across re-assembly. Collisions within one assembly
+    (e.g. an identical repeated card) get a stable ordinal suffix."""
+    counts: dict[str, int] = {}
+    for segment in segments:
+        base = sha256_text(segment_uid_basis(segment))[:12]
+        ordinal = counts.get(base, 0)
+        counts[base] = ordinal + 1
+        segment["segment_uid"] = base if ordinal == 0 else f"{base}-{ordinal}"
+
+
+def _apply_assembly_edits(
+    segments: list[dict[str, Any]],
+    edits: list[dict[str, Any]],
+    config: VideoReviewConfig,
+    media_duration: float | None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+    """Apply human edit ops (sidecar records) to the resolved segment list.
+
+    Returns ``(segments, applied_edits, unmatched_edits)``. Edits match by
+    ``segment_uid`` only; a stale uid is recorded in ``unmatched_edits`` with a
+    reason, never guessed. A ``drop`` that would remove the last source segment is
+    refused (an assembly must keep >= 1 source segment). Nudges clamp so
+    ``start < end`` always holds and the range stays within [0, media duration]
+    when the duration is known — an inverting nudge is clamped, not dropped.
+    """
+    segments = list(segments)
+    applied: list[dict[str, Any]] = []
+    unmatched: list[dict[str, Any]] = []
+    for edit in edits:
+        op = str(edit.get("op", ""))
+        uid = str(edit.get("segment_uid", ""))
+        index = next((i for i, seg in enumerate(segments) if seg.get("segment_uid") == uid), None)
+        if index is None:
+            unmatched.append({**edit, "reason": "segment_uid not found in this assembly"})
+            continue
+        segment = segments[index]
+        if op in ("nudge_in", "nudge_out"):
+            if segment.get("kind") != "source":
+                unmatched.append({**edit, "reason": "nudge ops only apply to source segments"})
+                continue
+            delta = float(edit.get("delta", 0.0))
+            start = float(segment["start"])
+            end = float(segment["end"])
+            if op == "nudge_in":
+                target = start + delta
+                new_start = clamp(target, 0.0, end - _NUDGE_MIN_GAP)
+                segment["start"] = round(new_start, 3)
+                clamped = abs(new_start - target) > 1e-9
+            else:
+                target = end + delta
+                high = float(media_duration) if media_duration else float("inf")
+                new_end = clamp(target, start + _NUDGE_MIN_GAP, high)
+                segment["end"] = round(new_end, 3)
+                clamped = abs(new_end - target) > 1e-9
+            applied.append(
+                {**edit, "clamped": clamped, "result": {"start": segment["start"], "end": segment["end"]}}
+            )
+        elif op == "drop":
+            is_last_source = (
+                segment.get("kind") == "source"
+                and sum(1 for seg in segments if seg.get("kind") == "source") <= 1
+            )
+            if is_last_source:
+                unmatched.append(
+                    {**edit, "reason": "refused: would drop the last source segment (assembly must keep >= 1)"}
+                )
+                continue
+            segments.pop(index)
+            applied.append(dict(edit))
+        elif op == "move":
+            to_position = int(edit.get("to_position", index))
+            to_position = max(0, min(len(segments) - 1, to_position))
+            moved = segments.pop(index)
+            segments.insert(to_position, moved)
+            applied.append({**edit, "result": {"position": to_position}})
+        elif op == "set_card_text":
+            if segment.get("kind") != "card":
+                unmatched.append({**edit, "reason": "set_card_text only applies to card segments"})
+                continue
+            text = str(edit.get("text", "")).strip()
+            if not text:
+                unmatched.append({**edit, "reason": "empty card text"})
+                continue
+            segment["text"] = text
+            svg_path = segment.get("svg_path")
+            if svg_path:
+                # Regenerate the card SVG so the rendered card shows the edited text.
+                Path(svg_path).write_text(
+                    card_svg(text, str(segment.get("card_kind", "card")), config), encoding="utf-8"
+                )
+            applied.append({**edit, "result": {"text": text}})
+        else:
+            unmatched.append({**edit, "reason": f"unknown op: {op or '(missing)'}"})
+    return segments, applied, unmatched
 
 
 def resolve_clip_segments(
@@ -187,15 +306,34 @@ def build_assemblies(project_dir: Path, config: VideoReviewConfig) -> Path:
         storyboard = fallback_storyboard(clips, config)
 
     silence_intervals = load_silence_intervals(project_dir)
+    edits_doc = load_assembly_edits(project_dir)
+    media_duration = (source.get("media") or {}).get("duration_seconds")
     cards_dir = project_dir / "assemblies" / "cards"
     assemblies: list[dict[str, Any]] = []
     for entry in storyboard.get("assemblies", []):
-        assembly = _resolve_assembly(entry, candidates_by_id, config, cards_dir, silence_intervals)
+        assembly = _resolve_assembly(
+            entry,
+            candidates_by_id,
+            config,
+            cards_dir,
+            silence_intervals,
+            edits=edits_for_assembly(edits_doc, entry.get("assembly_id", "asm-000")),
+            media_duration=media_duration,
+        )
         if assembly is not None:
             assemblies.append(assembly)
 
+    # Edits addressed at an assembly_id that produced no assembly are stale, not lost:
+    # record them so a human can see why their edit did nothing.
+    resolved_ids = {assembly["assembly_id"] for assembly in assemblies}
+    orphaned_edits = [
+        {**edit, "reason": "assembly_id not found in this assemble run"}
+        for edit in edits_doc.get("edits", [])
+        if edit.get("assembly_id") not in resolved_ids
+    ]
+
     artifact = {
-        "schema_version": "video_review_os.assemblies.v1",
+        "schema_version": "video_review_os.assemblies.v2",
         "created_at": utc_now_iso(),
         "project_id": source["project_id"],
         "source_sha256": source["source"]["sha256"],
@@ -206,6 +344,7 @@ def build_assemblies(project_dir: Path, config: VideoReviewConfig) -> Path:
             "review_only": True,
         },
         "assemblies": assemblies,
+        "unmatched_edits": orphaned_edits,
     }
     out = project_dir / "assemblies.json"
     atomic_write_json(out, artifact)
@@ -218,6 +357,8 @@ def _resolve_assembly(
     config: VideoReviewConfig,
     cards_dir: Path,
     silence_intervals: list[dict[str, Any]] | None = None,
+    edits: list[dict[str, Any]] | None = None,
+    media_duration: float | None = None,
 ) -> dict[str, Any] | None:
     assembly_id = entry.get("assembly_id", "asm-000")
     ordering = entry.get("ordering") or entry.get("member_clip_ids") or []
@@ -269,6 +410,14 @@ def _resolve_assembly(
     if title_seg and config.assembly.title_card_position == "tail":
         segments.append(title_seg)
 
+    # Stable addressing: uids are computed from the PRE-EDIT resolved content
+    # (after repair ops/silence and card creation), so a nudged segment keeps its
+    # uid across re-assembly. Human edit ops apply next, BEFORE the duration cap.
+    _assign_segment_uids(segments)
+    segments, applied_edits, unmatched_edits = _apply_assembly_edits(
+        segments, edits or [], config, media_duration
+    )
+
     if len(segments) > config.assembly.max_segments:
         segments = segments[: config.assembly.max_segments]
 
@@ -293,6 +442,8 @@ def _resolve_assembly(
         "segments": segments,
         "applied_ops": applied_ops,
         "unresolved_ops": unresolved_ops,
+        "applied_edits": applied_edits,
+        "unmatched_edits": unmatched_edits,
         "total_duration": round(total_duration, 3),
         "over_duration_target": over_limit,
         "trimmed_seconds": round(trimmed_seconds, 3),
