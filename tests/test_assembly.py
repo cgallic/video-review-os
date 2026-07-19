@@ -145,6 +145,73 @@ def test_duration_cap_flags_an_oversized_single_clip(tmp_path):
     assert any(seg["kind"] == "source" for seg in keep_assembly["segments"])
 
 
+def test_missing_storyboard_members_are_recorded_not_silently_dropped(tmp_path):
+    _write_project(tmp_path)
+    storyboard = {
+        "schema_version": "video_review_os.storyboard.v1",
+        "provider": "test",
+        "assemblies": [
+            # One member exists, one points at a clip id that no longer exists.
+            {"assembly_id": "asm-001", "ordering": ["clip-001", "clip-404"]},
+            # Every member is dangling: the assembly dissolves, but must leave a trace.
+            {"assembly_id": "asm-002", "ordering": ["clip-999"]},
+        ],
+    }
+    (tmp_path / "storyboard.json").write_text(json.dumps(storyboard), encoding="utf-8")
+
+    out = build_assemblies(tmp_path, _cfg())
+    artifact = json.loads(out.read_text(encoding="utf-8"))
+
+    assert len(artifact["assemblies"]) == 1
+    assembly = artifact["assemblies"][0]
+    assert assembly["assembly_id"] == "asm-001"
+    assert assembly["source_clip_ids"] == ["clip-001"]
+    assert assembly["dropped_missing_clip_ids"] == ["clip-404"]
+
+    drops = {d["assembly_id"]: d for d in artifact["dropped"]}
+    assert drops["asm-001"]["dropped_missing_clip_ids"] == ["clip-404"]
+    assert drops["asm-001"]["resolved"] is True
+    assert drops["asm-002"]["dropped_missing_clip_ids"] == ["clip-999"]
+    assert drops["asm-002"]["resolved"] is False
+
+
+def test_dropped_members_surface_in_dashboard(tmp_path):
+    from dataclasses import replace
+
+    from video_review_os.dashboard import build_dashboard
+
+    project_dir = tmp_path / "projects" / "sample"
+    project_dir.mkdir(parents=True)
+    _write_project(project_dir)
+    storyboard = {
+        "schema_version": "video_review_os.storyboard.v1",
+        "provider": "test",
+        "assemblies": [
+            {"assembly_id": "asm-001", "ordering": ["clip-001", "clip-404", "clip-003"]},
+            {"assembly_id": "asm-002", "ordering": ["clip-999"]},
+        ],
+    }
+    (project_dir / "storyboard.json").write_text(json.dumps(storyboard), encoding="utf-8")
+    build_assemblies(project_dir, _cfg())
+
+    config = replace(
+        _cfg(),
+        paths=replace(_cfg().paths, projects_dir=tmp_path / "projects", dashboard_dir=tmp_path / "dashboard"),
+    )
+    json_path, html_path = build_dashboard(config, [project_dir])
+    data = json.loads(json_path.read_text(encoding="utf-8"))
+
+    project = data["projects"][0]
+    assembly = next(a for a in project["assemblies"] if a["assembly_id"] == "asm-001")
+    assert assembly["dropped_missing_clip_ids"] == ["clip-404"]
+    assert assembly["dropped_reject_clip_ids"] == ["clip-003"]
+    drops = {d["assembly_id"]: d for d in project["assembly_drops"]}
+    assert drops["asm-002"]["resolved"] is False
+    assert drops["asm-002"]["dropped_missing_clip_ids"] == ["clip-999"]
+    # The HTML embeds the same payload, so the warning data rides along.
+    assert "clip-404" in html_path.read_text(encoding="utf-8")
+
+
 def test_assembly_approval_only_carries_forward_on_signature_match(tmp_path):
     _write_project(tmp_path)
     out = build_assemblies(tmp_path, _cfg())

@@ -13,7 +13,7 @@ from .utils import atomic_write_json, atomic_write_text, ensure_dir, read_json, 
 def build_dashboard(config: VideoReviewConfig, project_dirs: list[Path] | None = None) -> tuple[Path, Path]:
     projects = project_dirs or sorted(path for path in config.paths.projects_dir.iterdir() if path.is_dir())
     data = {
-        "schema_version": "video_review_os.dashboard.v1",
+        "schema_version": "video_review_os.dashboard.v2",
         "created_at": utc_now_iso(),
         "review_only": True,
         "projects": [_project_summary(project) for project in projects if (project / "source.json").exists()],
@@ -81,6 +81,8 @@ def _project_summary(project_dir: Path) -> dict[str, Any]:
                 "rationale": assembly.get("rationale", ""),
                 "source_clip_ids": assembly.get("source_clip_ids", []),
                 "member_decisions": assembly.get("member_decisions", []),
+                "dropped_reject_clip_ids": assembly.get("dropped_reject_clip_ids", []),
+                "dropped_missing_clip_ids": assembly.get("dropped_missing_clip_ids", []),
                 "segment_count": len(assembly.get("segments", [])),
                 "total_duration": assembly.get("total_duration"),
                 "renderable": assembly.get("renderable", False),
@@ -100,6 +102,9 @@ def _project_summary(project_dir: Path) -> dict[str, Any]:
         "tags": tags_artifact.get("tags", {}),
         "candidates": candidates,
         "assemblies": assemblies,
+        # Drop trail from assemble time: storyboard entries that lost members (reject or
+        # missing clip ids), including entries that dissolved entirely (resolved=False).
+        "assembly_drops": assemblies_artifact.get("dropped", []),
     }
 
 
@@ -151,6 +156,7 @@ def dashboard_html(data: dict[str, Any]) -> str:
     .assembly {{ border-left: 4px solid #2563eb; }}
     .rejected {{ margin: 12px 0; opacity: 0.85; }}
     .rejected > summary {{ cursor: pointer; color: #8a3b30; font-size: 14px; }}
+    .warning {{ color: #8a3b30; font-size: 13px; margin: 6px 0; }}
     .row {{ display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }}
     .pill {{ border-radius: 999px; border: 1px solid #c9c9c1; padding: 3px 8px; font-size: 12px; }}
     .frames {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 8px; margin: 10px 0; }}
@@ -193,6 +199,7 @@ root.innerHTML = data.projects.map(project => {{
   <section>
     <h2>${{escapeHtml(project.filename)}} <span class="pill">${{project.candidates.length}} candidates</span> <span class="pill">${{assemblies.length}} assemblies</span></h2>
     ${{renderTags(project.tags)}}
+    ${{renderAssemblyDrops(project.assembly_drops)}}
     ${{assemblies.length ? `<h3>Auto-generated drafts</h3>${{assemblies.map(renderAssembly).join('')}}` : ''}}
     <h3>Clip candidates</h3>
     ${{visible.map(renderClip).join('')}}
@@ -224,7 +231,21 @@ function renderTags(tags) {{
   `;
 }}
 
+function renderAssemblyDrops(drops) {{
+  const lost = (drops || []).filter(d => !d.resolved);
+  if (!lost.length) return '';
+  return lost.map(d => `<p class="warning">Warning: assembly ${{escapeHtml(d.assembly_id)}} was dropped entirely${{dropDetail(d)}}.</p>`).join('');
+}}
+
+function dropDetail(d) {{
+  const parts = [];
+  if ((d.dropped_missing_clip_ids || []).length) parts.push(`missing clips: ${{escapeHtml(d.dropped_missing_clip_ids.join(', '))}}`);
+  if ((d.dropped_reject_clip_ids || []).length) parts.push(`rejected clips: ${{escapeHtml(d.dropped_reject_clip_ids.join(', '))}}`);
+  return parts.length ? ` (${{parts.join('; ')}})` : '';
+}}
+
 function renderAssembly(a) {{
+  const drops = dropDetail(a);
   return `
     <article class="clip assembly">
       <div class="row">
@@ -236,6 +257,7 @@ function renderAssembly(a) {{
         ${{a.render ? `<span class="pill">render ${{escapeHtml(a.render.status)}}</span>` : ''}}
         <span class="pill">from ${{escapeHtml((a.source_clip_ids || []).join(', '))}}</span>
       </div>
+      ${{drops ? `<p class="warning">Warning: members dropped${{drops}}.</p>` : ''}}
       ${{a.rationale ? `<p>${{escapeHtml(a.rationale)}}</p>` : ''}}
       <details><summary>Edit decision list (${{a.segment_count}} segments)</summary><pre>${{escapeHtml(JSON.stringify(a.segments, null, 2))}}</pre></details>
       ${{(a.applied_ops || []).length ? `<details><summary>Applied repair ops</summary><pre>${{escapeHtml(JSON.stringify(a.applied_ops, null, 2))}}</pre></details>` : ''}}
