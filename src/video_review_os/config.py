@@ -14,6 +14,7 @@ class PathsConfig:
     watch_dir: Path = Path("raw")
     projects_dir: Path = Path("projects")
     dashboard_dir: Path = Path("dashboard")
+    library_dir: Path = Path("library")
 
 
 @dataclass(frozen=True)
@@ -205,6 +206,7 @@ def _paths_config(values: dict[str, Any], base: Path) -> PathsConfig:
         watch_dir=path_value("watch_dir", "raw"),
         projects_dir=path_value("projects_dir", "projects"),
         dashboard_dir=path_value("dashboard_dir", "dashboard"),
+        library_dir=path_value("library_dir", "library"),
     )
 
 
@@ -306,6 +308,7 @@ EXAMPLE_CONFIG = """# Video Review OS local config.
 watch_dir = "./raw"
 projects_dir = "./projects"
 dashboard_dir = "./dashboard"
+library_dir = "./library"
 
 [media]
 ffmpeg_path = "ffmpeg"

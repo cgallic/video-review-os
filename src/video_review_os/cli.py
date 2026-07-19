@@ -15,6 +15,7 @@ from .dashboard import build_dashboard
 from .diarization import assign_speaker_role, diarize_project, known_speakers, speaker_role_map
 from .export import export_assemblies
 from .ingest import discover_videos, ingest_many, ingest_video
+from .library import library_search, write_library_index
 from .posting import create_assembly_post_queue, create_post_queue
 from .render import render_assemblies, render_project
 from .scenes import extract_project_scenes
@@ -147,6 +148,30 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         print(path)
         return 0
+
+    if args.command == "library":
+        if args.library_command == "speech-search":
+            try:
+                results = library_search(
+                    config,
+                    args.query,
+                    project=args.project,
+                    min_score=args.min_score,
+                    speaker=args.speaker,
+                    speaker_role=args.speaker_role,
+                )
+            except ValueError as error:
+                print(f"library speech-search: {error}", file=sys.stderr)
+                return 1
+            for result in results:
+                print(f"{result['ref']}  {result['text']}")
+            print(f"{len(results)} match(es)")
+            return 0
+        if args.library_command == "index":
+            print(write_library_index(config))
+            return 0
+        print("usage: video-review-os library {speech-search,index} ...", file=sys.stderr)
+        return 1
 
     if args.command == "draft-copy":
         print(draft_project_copy(resolve_project(args.project, config), config))
@@ -430,6 +455,24 @@ def build_parser() -> argparse.ArgumentParser:
     assign_speaker.add_argument("speaker_id")
     assign_speaker.add_argument("role", help="Free-text role, e.g. customer, founder, agent, host")
     assign_speaker.add_argument("--label", default=None, help="Optional human-readable name for this speaker")
+
+    library = sub.add_parser(
+        "library", help="Archive-wide commands across every ingested project (read-only)"
+    )
+    library_sub = library.add_subparsers(dest="library_command")
+
+    library_search_cmd = library_sub.add_parser(
+        "speech-search", help="Search a spoken phrase across every project's transcript"
+    )
+    library_search_cmd.add_argument("query")
+    library_search_cmd.add_argument("--project", default=None, help="Restrict to a single project id")
+    library_search_cmd.add_argument(
+        "--min-score", type=float, default=None, help="Minimum transcript word-confidence, 0-100"
+    )
+    library_search_cmd.add_argument("--speaker", default=None, help="Restrict to a diarized speaker id")
+    library_search_cmd.add_argument("--speaker-role", default=None, help="Restrict to an assigned speaker role")
+
+    library_sub.add_parser("index", help="Write library/index.json: a per-project transcript summary")
 
     draft = sub.add_parser("draft-copy", help="Create draft copy sidecars")
     draft.add_argument("project")
