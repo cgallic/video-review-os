@@ -8,6 +8,7 @@ from typing import Any, Iterable
 from .assembly import assembly_is_renderable
 from .captions import build_assembly_captions
 from .config import VideoReviewConfig
+from .media import ffprobe_media
 from .utils import atomic_write_json, ensure_dir, read_json, slugify, utc_now_iso
 
 
@@ -196,6 +197,22 @@ def plan_assembly_render(assembly: dict[str, Any], project_dir: Path, config: Vi
     }
 
 
+def _source_has_audio(media_facts: dict[str, Any] | None, video_path: Path, config: VideoReviewConfig) -> bool:
+    """True when the source has an audio stream. Prefers the ingest-time media facts
+    recorded in ``source.json``; falls back to ffprobe only when those facts are absent
+    (or the probe that produced them failed). Defaults to True when nothing can be
+    determined, so ffmpeg surfaces the real error instead of us guessing wrong."""
+    media = media_facts or {}
+    audio = media.get("audio")
+    if media.get("ok") and isinstance(audio, dict):
+        return bool(audio.get("codec"))
+    probed = ffprobe_media(video_path, config.media.ffprobe_path)
+    audio = probed.get("audio")
+    if probed.get("ok") and isinstance(audio, dict):
+        return bool(audio.get("codec"))
+    return True
+
+
 def _prior_renders(project_dir: Path) -> dict[str, dict[str, Any]]:
     path = project_dir / "assembly_renders.json"
     if not path.exists():
@@ -218,6 +235,7 @@ def render_assemblies(
         build_assembly_captions(project_dir, config)
     prior = _prior_renders(project_dir)
     records = []
+    source_has_audio: bool | None = None  # resolved lazily, only when a real render happens
     for assembly in assemblies.get("assemblies", []):
         plan = plan_assembly_render(assembly, project_dir, config)
         if not assembly_is_renderable(assembly):
@@ -254,6 +272,11 @@ def render_assemblies(
                 }
             )
             continue
+        if source_has_audio is None:
+            source_has_audio = _source_has_audio(source.get("media"), video_path, config)
+        # Audio-less sources (b-roll shot with -an) must not reference a nonexistent
+        # [N:a] stream; the graph synthesizes silence for those segments instead.
+        plan["source_has_audio"] = source_has_audio
         render_assembly(video_path, plan, config, burn_captions=burn_captions)
         records.append(
             {
@@ -346,6 +369,7 @@ def _build_assembly_filtergraph(
     text sidecars, so the graph string can be inspected/tested without invoking ffmpeg."""
     asm = config.assembly
     width, height, fps = asm.width, asm.height, asm.fps
+    source_has_audio = bool(plan.get("source_has_audio", True))
     input_args: list[str] = []
     nodes: list[str] = []
     pairs: list[tuple[str, str]] = []
@@ -359,9 +383,18 @@ def _build_assembly_filtergraph(
             input_args += ["-ss", f"{start:.3f}", "-t", f"{duration:.3f}", "-i", str(video_path)]
             caption = _segment_caption(segment, burn_captions)
             nodes += _reframe_chain(f"[{ff}:v]", vlabel, position, config, caption)
-            nodes.append(
-                f"[{ff}:a]aresample=48000,aformat=sample_rates=48000:channel_layouts=stereo[{alabel}]"
-            )
+            if source_has_audio:
+                nodes.append(
+                    f"[{ff}:a]aresample=48000,aformat=sample_rates=48000:channel_layouts=stereo[{alabel}]"
+                )
+            else:
+                # No audio stream on the source: referencing [N:a] would abort ffmpeg.
+                # Synthesize a silent lane at the graph's rate/layout, trimmed to the
+                # segment, so concat still gets a matched v+a pair (single-pass intact).
+                nodes.append(
+                    "anullsrc=channel_layout=stereo:sample_rate=48000,"
+                    f"atrim=duration={duration:.3f},asetpts=PTS-STARTPTS[{alabel}]"
+                )
             ff += 1
         else:
             duration = float(segment["duration"])

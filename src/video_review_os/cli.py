@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import sys
 import time
 from pathlib import Path
 
@@ -11,11 +12,13 @@ from .clip_select import select_project_clips
 from .config import VideoReviewConfig, write_example_config
 from .copy import draft_project_copy
 from .dashboard import build_dashboard
+from .export import export_assemblies
 from .ingest import discover_videos, ingest_many, ingest_video
 from .posting import create_assembly_post_queue, create_post_queue
 from .render import render_assemblies, render_project
 from .scenes import extract_project_scenes
 from .silence import detect_silence
+from .speech import create_speech_candidate, search_transcript, write_speech_hits
 from .storyboard import propose_storyboard
 from .tagging import tag_project
 from .transcribe import transcribe_project
@@ -53,6 +56,38 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "select-clips":
         print(select_project_clips(resolve_project(args.project, config), config))
+        return 0
+
+    if args.command == "speech-search":
+        project = resolve_project(args.project, config)
+        try:
+            matches = search_transcript(project, args.query)
+        except ValueError as error:
+            print(f"speech-search: {error}", file=sys.stderr)
+            return 1
+        hits_path = write_speech_hits(project, args.query, matches)
+        for idx, match in enumerate(matches, start=1):
+            print(f"speech-hit-{idx:03d}  {match['start']:.3f}-{match['end']:.3f}  {match['text']}")
+        print(f"{len(matches)} match(es)")
+        print(hits_path)
+        return 0
+
+    if args.command == "speech-clip":
+        margin_before = args.margin_before if args.margin_before is not None else args.margin
+        margin_after = args.margin_after if args.margin_after is not None else args.margin
+        try:
+            candidate = create_speech_candidate(
+                resolve_project(args.project, config),
+                config,
+                args.query,
+                margin_before=margin_before,
+                margin_after=margin_after,
+                hit_index=args.hit,
+            )
+        except ValueError as error:
+            print(f"speech-clip: {error}", file=sys.stderr)
+            return 1
+        print(f"{candidate['clip_id']}  {candidate['start']:.3f}-{candidate['end']:.3f}  {candidate['decision']}")
         return 0
 
     if args.command == "draft-copy":
@@ -96,6 +131,22 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "assembly-captions":
         print(build_assembly_captions(resolve_project(args.project, config), config))
+        return 0
+
+    if args.command in {"export-otio", "export-edl"}:
+        fmt = "otio" if args.command == "export-otio" else "edl"
+        project_dir = resolve_project(args.project, config)
+        manifest_path = export_assemblies(project_dir, config, [fmt], assembly_id=args.assembly)
+        from .utils import read_json as _read_json
+
+        manifest = _read_json(manifest_path)
+        for entry in manifest.get("exports", []):
+            if entry.get("format") != fmt or entry.get("stale"):
+                continue
+            if args.assembly is not None and entry.get("assembly_id") != args.assembly:
+                continue
+            print(entry["path"])
+        print(manifest_path)
         return 0
 
     if args.command == "render-assemblies":
@@ -151,6 +202,45 @@ def main(argv: list[str] | None = None) -> int:
                 args.notes,
             )
         )
+        return 0
+
+    if args.command == "edit-assembly":
+        # Self-contained on purpose (local imports): other workstreams touch cli.py too.
+        import json as _json
+
+        from .edits import add_assembly_edit, clear_assembly_edits, edits_for_assembly, edits_path, load_assembly_edits
+
+        project_dir = resolve_project(args.project, config)
+        if args.clear:
+            clear_assembly_edits(project_dir, args.assembly_id)
+            print(f"Cleared all edits for {args.assembly_id}")
+        wrote = args.clear
+        for spec in args.nudge_in or []:
+            uid, value = _split_edit_spec(spec, "--nudge-in", "UID:DELTA")
+            add_assembly_edit(project_dir, args.assembly_id, uid, "nudge_in", delta=float(value), note=args.note)
+            wrote = True
+        for spec in args.nudge_out or []:
+            uid, value = _split_edit_spec(spec, "--nudge-out", "UID:DELTA")
+            add_assembly_edit(project_dir, args.assembly_id, uid, "nudge_out", delta=float(value), note=args.note)
+            wrote = True
+        for uid in args.drop or []:
+            add_assembly_edit(project_dir, args.assembly_id, uid, "drop", note=args.note)
+            wrote = True
+        for spec in args.move or []:
+            uid, value = _split_edit_spec(spec, "--move", "UID:POS")
+            add_assembly_edit(project_dir, args.assembly_id, uid, "move", to_position=int(value), note=args.note)
+            wrote = True
+        for spec in args.card_text or []:
+            uid, value = _split_edit_spec(spec, "--card-text", "UID:TEXT")
+            add_assembly_edit(project_dir, args.assembly_id, uid, "set_card_text", text=value, note=args.note)
+            wrote = True
+        if args.list_edits:
+            edits_doc = load_assembly_edits(project_dir)
+            for edit in edits_for_assembly(edits_doc, args.assembly_id):
+                print(_json.dumps(edit, sort_keys=True))
+        if wrote:
+            print(edits_path(project_dir))
+            print("Edits recorded. Re-run `assemble` (then re-render) to apply them; stale approvals invalidate automatically.")
         return 0
 
     if args.command == "dashboard":
@@ -237,6 +327,20 @@ def build_parser() -> argparse.ArgumentParser:
     select = sub.add_parser("select-clips", help="Create clips.json with quality gate decisions")
     select.add_argument("project")
 
+    speech_search = sub.add_parser("speech-search", help="Find a spoken phrase in the transcript; writes speech_hits.json")
+    speech_search.add_argument("project")
+    speech_search.add_argument("query")
+
+    speech_clip = sub.add_parser(
+        "speech-clip", help="Create a quality-gated clip candidate from a spoken phrase (reject never renders)"
+    )
+    speech_clip.add_argument("project")
+    speech_clip.add_argument("query")
+    speech_clip.add_argument("--margin", type=float, default=0.4, help="Lead and trail margin seconds around the phrase")
+    speech_clip.add_argument("--margin-before", type=float, default=None, help="Lead margin seconds (overrides --margin)")
+    speech_clip.add_argument("--margin-after", type=float, default=None, help="Trail margin seconds (overrides --margin)")
+    speech_clip.add_argument("--hit", type=int, default=0, help="0-based index into the speech hits to use")
+
     draft = sub.add_parser("draft-copy", help="Create draft copy sidecars")
     draft.add_argument("project")
 
@@ -268,6 +372,18 @@ def build_parser() -> argparse.ArgumentParser:
         "assembly-captions", help="Caption the assembled timeline (full sidecar + per-segment SRTs for burn-in)"
     )
     assembly_captions.add_argument("project")
+
+    export_otio_cmd = sub.add_parser(
+        "export-otio", help="Export renderable assemblies as OpenTimelineIO (.otio) timelines (interchange only)"
+    )
+    export_otio_cmd.add_argument("project")
+    export_otio_cmd.add_argument("--assembly", default=None, help="Export only this assembly id")
+
+    export_edl_cmd = sub.add_parser(
+        "export-edl", help="Export renderable assemblies as CMX3600 EDLs (interchange only)"
+    )
+    export_edl_cmd.add_argument("project")
+    export_edl_cmd.add_argument("--assembly", default=None, help="Export only this assembly id")
 
     render_assemblies_cmd = sub.add_parser(
         "render-assemblies", help="Render the auto-generated assembly drafts (reject never renders)"
@@ -308,6 +424,31 @@ def build_parser() -> argparse.ArgumentParser:
     approve_assembly_cmd.add_argument("assembly_id")
     approve_assembly_cmd.add_argument("--reviewer", default="local-reviewer")
     approve_assembly_cmd.add_argument("--notes", default="")
+
+    edit_assembly = sub.add_parser(
+        "edit-assembly",
+        help="Record human edit ops for an assembly (nudge/drop/move/card text); re-run `assemble` to apply",
+    )
+    edit_assembly.add_argument("project")
+    edit_assembly.add_argument("assembly_id")
+    edit_assembly.add_argument(
+        "--nudge-in", action="append", metavar="UID:DELTA", help="Move a source segment's start by DELTA seconds"
+    )
+    edit_assembly.add_argument(
+        "--nudge-out", action="append", metavar="UID:DELTA", help="Move a source segment's end by DELTA seconds"
+    )
+    edit_assembly.add_argument("--drop", action="append", metavar="UID", help="Drop the segment with this uid")
+    edit_assembly.add_argument(
+        "--move", action="append", metavar="UID:POS", help="Move the segment to position POS (0-based)"
+    )
+    edit_assembly.add_argument(
+        "--card-text", action="append", dest="card_text", metavar="UID:TEXT", help="Replace a card segment's text"
+    )
+    edit_assembly.add_argument("--clear", action="store_true", help="Remove all recorded edits for this assembly first")
+    edit_assembly.add_argument(
+        "--list", action="store_true", dest="list_edits", help="Print the recorded edits for this assembly"
+    )
+    edit_assembly.add_argument("--note", default="", help="Optional note stored with each edit added by this call")
 
     dashboard = sub.add_parser("dashboard", help="Build static dashboard JSON and HTML")
     dashboard.add_argument("projects", nargs="*")
@@ -387,6 +528,14 @@ def run_once(
         if post_queue:
             create_assembly_post_queue(project)
     return projects
+
+
+def _split_edit_spec(spec: str, flag: str, shape: str) -> tuple[str, str]:
+    """Split a repeatable edit flag value on the first colon (text may contain more)."""
+    uid, sep, value = spec.partition(":")
+    if not sep or not uid.strip() or not value.strip():
+        raise SystemExit(f"{flag} expects {shape}, got: {spec!r}")
+    return uid.strip(), value
 
 
 def resolve_project(value: str | Path, config: VideoReviewConfig) -> Path:

@@ -7,6 +7,9 @@ from .config import VideoReviewConfig
 from .quality_gate import evaluate_candidate
 from .utils import atomic_write_json, read_json, sha256_text, utc_now_iso
 
+# v2: candidates gained an optional `provenance` object (speech-created clips).
+CLIPS_SCHEMA_VERSION = "video_review_os.clips.v2"
+
 
 def select_project_clips(project_dir: Path, config: VideoReviewConfig) -> Path:
     source = read_json(project_dir / "source.json")
@@ -14,7 +17,7 @@ def select_project_clips(project_dir: Path, config: VideoReviewConfig) -> Path:
     transcript = read_json(transcript_path) if transcript_path.exists() else {}
     candidates = build_candidates(source, transcript, config)
     artifact = {
-        "schema_version": "video_review_os.clips.v1",
+        "schema_version": CLIPS_SCHEMA_VERSION,
         "created_at": utc_now_iso(),
         "project_id": source["project_id"],
         "source_sha256": source["source"]["sha256"],

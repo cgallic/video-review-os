@@ -1,5 +1,5 @@
 {
-  "schema_version": "video_review_os.clips.v1",
+  "schema_version": "video_review_os.clips.v2",
   "project_id": "kai-mascot-overlay-demo",
   "source_sha256": "demo-source-sha256",
   "candidates": [

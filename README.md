@@ -52,6 +52,9 @@ Video Review OS is for the first-pass review work that happens before a clip bec
 | `assembly_renders.json` | Render manifest for the auto-generated assembly MP4 drafts. |
 | `assembly_captions.json` + `captions/assemblies/` | Full-timeline SRT/VTT for each assembly, plus per-segment SRTs burned into renders. |
 | `assembly_post_queue.json` | Manual post queue for approved, rendered assemblies. Auto-publishing remains disabled. |
+| `speech_hits.json` | Timestamp-backed transcript search hits from `speech-search` (speaker-aware schema, diarization-ready). |
+| `assembly_edits.json` | Human edit ops (nudge/drop/move/card text) addressed by stable segment uid, applied at assemble time. |
+| `exports/` + `exports.json` | OpenTimelineIO (`.otio`) and CMX3600 (`.edl`) interchange exports per assembly, with signature-based staleness tracking. |
 | `captions/` | SRT and VTT caption sidecars for visible candidates. |
 | `captions.json` | Caption manifest with cue counts and source signature. |
 | `scenes/` | Frame stills extracted from candidate clip ranges. |
@@ -244,6 +247,14 @@ The assembly layer is built to produce something a person would actually post, n
 
 Captions are applied to the **final assembled timeline**, not just to source clips. `assembly-captions` (run automatically before a burning render) re-bases each source segment's words to its position on the output timeline and writes a full-timeline `captions/assemblies/<assembly_id>.srt`/`.vtt` sidecar, plus per-segment SRTs that `render-assemblies --burn-captions` burns into each cut (cards stay clean). The captions always match the current EDL, so re-cutting an assembly regenerates them.
 
+## Editing Handles: Speech, Hand Edits, NLE Export
+
+Three surfaces let a human (or any kind of editor) steer the edit without hand-editing JSON — all inside the same review-only safety model:
+
+- **Edit by what was said.** `speech-search <project> "<phrase>"` finds exact phrase matches in the transcript (word-timestamp precision, segment-text fallback) and writes `speech_hits.json`. `speech-clip <project> "<phrase>" --margin 0.4` turns a hit into a normal candidate — expanded by lead/trail margins, tagged with speech provenance, and run through the same quality gate and reject rules as automatic candidates.
+- **Nudge, drop, move, retitle.** Every resolved assembly segment carries a stable `segment_uid` that survives re-assembly. `edit-assembly <project> <asm-id> --nudge-in UID:0.5 --nudge-out UID:-0.3 --drop UID --move UID:2 --card-text UID:"New title"` records ops in `assembly_edits.json`; the next `assemble` applies them (clamped, never inverting a range, never dropping the last source segment), records `applied_edits`/`unmatched_edits`, and recomputes `assembly_signature` — so every hand edit invalidates prior approvals.
+- **Open the draft in a real NLE.** `export-otio` writes an OpenTimelineIO `.otio` timeline (source segments as clips with media references, cards as gaps with markers) and `export-edl` writes CMX3600 EDL — both stdlib-only, deterministic, and recorded in `exports.json` with the `assembly_signature` they were cut from, so stale exports are detectable. Export-only interchange: rejected or non-renderable assemblies are never exported.
+
 ## Captions, Frames, And Visual Drafts
 
 Video Review OS does not stop at transcript text.
@@ -380,8 +391,14 @@ video-review-os --config config.toml captions projects/sample-video-abc123
 video-review-os --config config.toml scenes projects/sample-video-abc123
 video-review-os --config config.toml visuals projects/sample-video-abc123
 video-review-os --config config.toml silence projects/sample-video-abc123
+video-review-os --config config.toml speech-search projects/sample-video-abc123 "pricing was easy"
+video-review-os --config config.toml speech-clip projects/sample-video-abc123 "pricing was easy" --margin 0.4
 video-review-os --config config.toml storyboard projects/sample-video-abc123
 video-review-os --config config.toml assemble projects/sample-video-abc123
+video-review-os --config config.toml edit-assembly projects/sample-video-abc123 asm-001 --nudge-in a1b2c3d4e5f6:0.5 --drop f6e5d4c3b2a1
+video-review-os --config config.toml edit-assembly projects/sample-video-abc123 asm-001 --list
+video-review-os --config config.toml export-otio projects/sample-video-abc123
+video-review-os --config config.toml export-edl projects/sample-video-abc123 --assembly asm-001
 video-review-os --config config.toml assembly-captions projects/sample-video-abc123
 video-review-os --config config.toml render-assemblies projects/sample-video-abc123
 video-review-os --config config.toml render-assemblies projects/sample-video-abc123 --burn-captions
