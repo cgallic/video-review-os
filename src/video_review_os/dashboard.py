@@ -61,6 +61,7 @@ def _project_summary(project_dir: Path) -> dict[str, Any]:
                 "flags": candidate.get("quality_gate", {}).get("flags", []),
                 "repair_ops": candidate.get("quality_gate", {}).get("repair_ops", []),
                 "text": candidate.get("text", ""),
+                "provenance": candidate.get("provenance"),
                 "draft": drafts_by_clip.get(candidate["clip_id"]),
                 "caption": captions_by_clip.get(candidate["clip_id"]),
                 "scenes": scenes_by_clip.get(candidate["clip_id"]),
@@ -249,6 +250,7 @@ function renderClip(clip) {{
       <article class="clip decision-${{escapeHtml(clip.decision)}}">
         <div class="row">
           <strong>${{escapeHtml(clip.clip_id)}}</strong>
+          ${{clip.provenance && clip.provenance.kind === 'speech' ? `<span class="pill">speech: &ldquo;${{escapeHtml(clip.provenance.query)}}&rdquo;</span>` : ''}}
           <span class="pill decision-${{escapeHtml(clip.decision)}}">${{escapeHtml(clip.decision)}}</span>
           <span class="pill">score ${{clip.score ?? 'n/a'}}</span>
           <span class="pill">${{Number(clip.start).toFixed(1)}}-${{Number(clip.end).toFixed(1)}}s</span>

@@ -1,5 +1,5 @@
 {
-  "schema_version": "video_review_os.clips.v1",
+  "schema_version": "video_review_os.clips.v2",
   "created_at": "2026-01-01T00:00:00Z",
   "project_id": "sample-video-abc123",
   "source_sha256": "abc123",

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import sys
 import time
 from pathlib import Path
 
@@ -16,6 +17,7 @@ from .posting import create_assembly_post_queue, create_post_queue
 from .render import render_assemblies, render_project
 from .scenes import extract_project_scenes
 from .silence import detect_silence
+from .speech import create_speech_candidate, search_transcript, write_speech_hits
 from .storyboard import propose_storyboard
 from .tagging import tag_project
 from .transcribe import transcribe_project
@@ -52,6 +54,38 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "select-clips":
         print(select_project_clips(resolve_project(args.project, config), config))
+        return 0
+
+    if args.command == "speech-search":
+        project = resolve_project(args.project, config)
+        try:
+            matches = search_transcript(project, args.query)
+        except ValueError as error:
+            print(f"speech-search: {error}", file=sys.stderr)
+            return 1
+        hits_path = write_speech_hits(project, args.query, matches)
+        for idx, match in enumerate(matches, start=1):
+            print(f"speech-hit-{idx:03d}  {match['start']:.3f}-{match['end']:.3f}  {match['text']}")
+        print(f"{len(matches)} match(es)")
+        print(hits_path)
+        return 0
+
+    if args.command == "speech-clip":
+        margin_before = args.margin_before if args.margin_before is not None else args.margin
+        margin_after = args.margin_after if args.margin_after is not None else args.margin
+        try:
+            candidate = create_speech_candidate(
+                resolve_project(args.project, config),
+                config,
+                args.query,
+                margin_before=margin_before,
+                margin_after=margin_after,
+                hit_index=args.hit,
+            )
+        except ValueError as error:
+            print(f"speech-clip: {error}", file=sys.stderr)
+            return 1
+        print(f"{candidate['clip_id']}  {candidate['start']:.3f}-{candidate['end']:.3f}  {candidate['decision']}")
         return 0
 
     if args.command == "draft-copy":
@@ -219,6 +253,20 @@ def build_parser() -> argparse.ArgumentParser:
 
     select = sub.add_parser("select-clips", help="Create clips.json with quality gate decisions")
     select.add_argument("project")
+
+    speech_search = sub.add_parser("speech-search", help="Find a spoken phrase in the transcript; writes speech_hits.json")
+    speech_search.add_argument("project")
+    speech_search.add_argument("query")
+
+    speech_clip = sub.add_parser(
+        "speech-clip", help="Create a quality-gated clip candidate from a spoken phrase (reject never renders)"
+    )
+    speech_clip.add_argument("project")
+    speech_clip.add_argument("query")
+    speech_clip.add_argument("--margin", type=float, default=0.4, help="Lead and trail margin seconds around the phrase")
+    speech_clip.add_argument("--margin-before", type=float, default=None, help="Lead margin seconds (overrides --margin)")
+    speech_clip.add_argument("--margin-after", type=float, default=None, help="Trail margin seconds (overrides --margin)")
+    speech_clip.add_argument("--hit", type=int, default=0, help="0-based index into the speech hits to use")
 
     draft = sub.add_parser("draft-copy", help="Create draft copy sidecars")
     draft.add_argument("project")
