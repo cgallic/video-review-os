@@ -12,6 +12,7 @@ from .clip_select import select_project_clips
 from .config import VideoReviewConfig, write_example_config
 from .copy import draft_project_copy
 from .dashboard import build_dashboard
+from .export import export_assemblies
 from .ingest import discover_videos, ingest_many, ingest_video
 from .posting import create_assembly_post_queue, create_post_queue
 from .render import render_assemblies, render_project
@@ -129,6 +130,22 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "assembly-captions":
         print(build_assembly_captions(resolve_project(args.project, config), config))
+        return 0
+
+    if args.command in {"export-otio", "export-edl"}:
+        fmt = "otio" if args.command == "export-otio" else "edl"
+        project_dir = resolve_project(args.project, config)
+        manifest_path = export_assemblies(project_dir, config, [fmt], assembly_id=args.assembly)
+        from .utils import read_json as _read_json
+
+        manifest = _read_json(manifest_path)
+        for entry in manifest.get("exports", []):
+            if entry.get("format") != fmt or entry.get("stale"):
+                continue
+            if args.assembly is not None and entry.get("assembly_id") != args.assembly:
+                continue
+            print(entry["path"])
+        print(manifest_path)
         return 0
 
     if args.command == "render-assemblies":
@@ -299,6 +316,18 @@ def build_parser() -> argparse.ArgumentParser:
         "assembly-captions", help="Caption the assembled timeline (full sidecar + per-segment SRTs for burn-in)"
     )
     assembly_captions.add_argument("project")
+
+    export_otio_cmd = sub.add_parser(
+        "export-otio", help="Export renderable assemblies as OpenTimelineIO (.otio) timelines (interchange only)"
+    )
+    export_otio_cmd.add_argument("project")
+    export_otio_cmd.add_argument("--assembly", default=None, help="Export only this assembly id")
+
+    export_edl_cmd = sub.add_parser(
+        "export-edl", help="Export renderable assemblies as CMX3600 EDLs (interchange only)"
+    )
+    export_edl_cmd.add_argument("project")
+    export_edl_cmd.add_argument("--assembly", default=None, help="Export only this assembly id")
 
     render_assemblies_cmd = sub.add_parser(
         "render-assemblies", help="Render the auto-generated assembly drafts (reject never renders)"
