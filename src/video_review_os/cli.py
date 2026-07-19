@@ -18,7 +18,7 @@ from .posting import create_assembly_post_queue, create_post_queue
 from .render import render_assemblies, render_project
 from .scenes import extract_project_scenes
 from .silence import detect_silence
-from .speech import create_speech_candidate, search_transcript, write_speech_hits
+from .speech import create_selection_candidate, create_speech_candidate, search_transcript, write_speech_hits
 from .storyboard import propose_storyboard
 from .tagging import tag_project
 from .transcribe import transcribe_project
@@ -75,15 +75,31 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "speech-clip":
         margin_before = args.margin_before if args.margin_before is not None else args.margin
         margin_after = args.margin_after if args.margin_after is not None else args.margin
+        if bool(args.query) == bool(args.words):
+            print("speech-clip: provide exactly one of a phrase query or --words START:END", file=sys.stderr)
+            return 1
         try:
-            candidate = create_speech_candidate(
-                resolve_project(args.project, config),
-                config,
-                args.query,
-                margin_before=margin_before,
-                margin_after=margin_after,
-                hit_index=args.hit,
-            )
+            if args.words:
+                start_word, sep, end_word = args.words.partition(":")
+                if not sep:
+                    raise ValueError(f"--words expects START:END, got: {args.words!r}")
+                candidate = create_selection_candidate(
+                    resolve_project(args.project, config),
+                    config,
+                    int(start_word),
+                    int(end_word),
+                    margin_before=margin_before,
+                    margin_after=margin_after,
+                )
+            else:
+                candidate = create_speech_candidate(
+                    resolve_project(args.project, config),
+                    config,
+                    args.query,
+                    margin_before=margin_before,
+                    margin_after=margin_after,
+                    hit_index=args.hit,
+                )
         except ValueError as error:
             print(f"speech-clip: {error}", file=sys.stderr)
             return 1
@@ -335,7 +351,13 @@ def build_parser() -> argparse.ArgumentParser:
         "speech-clip", help="Create a quality-gated clip candidate from a spoken phrase (reject never renders)"
     )
     speech_clip.add_argument("project")
-    speech_clip.add_argument("query")
+    speech_clip.add_argument("query", nargs="?", default=None)
+    speech_clip.add_argument(
+        "--words",
+        default=None,
+        metavar="START:END",
+        help="Create from an explicit inclusive transcript word-index range instead of a phrase query",
+    )
     speech_clip.add_argument("--margin", type=float, default=0.4, help="Lead and trail margin seconds around the phrase")
     speech_clip.add_argument("--margin-before", type=float, default=None, help="Lead margin seconds (overrides --margin)")
     speech_clip.add_argument("--margin-after", type=float, default=None, help="Trail margin seconds (overrides --margin)")
@@ -483,7 +505,9 @@ def build_parser() -> argparse.ArgumentParser:
         "serve",
         help="Start an HTTP dashboard server + file-drop watcher. Drop videos into the watch folder to begin.",
     )
-    serve.add_argument("--host", default="0.0.0.0", help="Bind address (default 0.0.0.0)")
+    # Localhost by default: the served dashboard can now mutate review state
+    # (approvals, edits, clip creation), so exposing it beyond the machine is opt-in.
+    serve.add_argument("--host", default="127.0.0.1", help="Bind address (default 127.0.0.1; use 0.0.0.0 to expose)")
     serve.add_argument("--port", type=int, default=8080, help="HTTP port (default 8080)")
     serve.add_argument("--interval", type=int, default=30, help="Watcher scan interval in seconds (default 30)")
     serve.add_argument("--render", action="store_true", help="Render assembly drafts for new videos")

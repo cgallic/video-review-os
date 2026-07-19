@@ -251,9 +251,22 @@ Captions are applied to the **final assembled timeline**, not just to source cli
 
 Three surfaces let a human (or any kind of editor) steer the edit without hand-editing JSON — all inside the same review-only safety model:
 
-- **Edit by what was said.** `speech-search <project> "<phrase>"` finds exact phrase matches in the transcript (word-timestamp precision, segment-text fallback) and writes `speech_hits.json`. `speech-clip <project> "<phrase>" --margin 0.4` turns a hit into a normal candidate — expanded by lead/trail margins, tagged with speech provenance, and run through the same quality gate and reject rules as automatic candidates.
+- **Edit by what was said.** `speech-search <project> "<phrase>"` finds exact phrase matches in the transcript (word-timestamp precision, segment-text fallback) and writes `speech_hits.json`. `speech-clip <project> "<phrase>" --margin 0.4` turns a hit into a normal candidate — expanded by lead/trail margins, tagged with speech provenance, and run through the same quality gate and reject rules as automatic candidates. `speech-clip <project> --words START:END` cuts from an explicit transcript word-index range instead of a phrase (this is what the dashboard's click-to-create uses).
 - **Nudge, drop, move, retitle.** Every resolved assembly segment carries a stable `segment_uid` that survives re-assembly. `edit-assembly <project> <asm-id> --nudge-in UID:0.5 --nudge-out UID:-0.3 --drop UID --move UID:2 --card-text UID:"New title"` records ops in `assembly_edits.json`; the next `assemble` applies them (clamped, never inverting a range, never dropping the last source segment), records `applied_edits`/`unmatched_edits`, and recomputes `assembly_signature` — so every hand edit invalidates prior approvals.
 - **Open the draft in a real NLE.** `export-otio` writes an OpenTimelineIO `.otio` timeline (source segments as clips with media references, cards as gaps with markers) and `export-edl` writes CMX3600 EDL — both stdlib-only, deterministic, and recorded in `exports.json` with the `assembly_signature` they were cut from, so stale exports are detectable. Export-only interchange: rejected or non-renderable assemblies are never exported.
+
+## The Dashboard Is The Editor (`serve`)
+
+`video-review-os serve` upgrades the static dashboard into a full review-and-edit surface. It runs the file-drop watcher, serves the dashboard, and exposes a localhost JSON API that the page's editor controls call — every endpoint is a thin wrapper over the exact same sidecar writers the CLI uses, so reject rules, approval signatures, and review-only policy apply unchanged. Opened as a plain file (no server), the same dashboard stays read-only: the editor controls only appear when `/api/health` answers.
+
+In the browser you can:
+
+- **Create a clip by clicking the transcript.** Click a start word and an end word, set the margin, hit *Create clip from selection* — the server runs the word range through `speech-clip`'s machinery (same quality gate; a too-short selection lands in *Rejected*, never renders).
+- **Approve** clips and assemblies (writes `approvals.json`, keyed to content hashes/signatures as always).
+- **Trim, drop, move, retitle** per assembly segment (±0.1s/±0.5s in/out nudges, reorder arrows, drop, card-text prompt). Ops are recorded to `assembly_edits.json`; the *Apply edits (re-assemble)* button re-runs `assemble`, which applies them and recomputes `assembly_signature` — stale approvals invalidate automatically. *Revert edits* clears the sidecar and restores the original cut.
+- **Re-render and replay.** A *Re-render* button re-runs `render-assemblies`; rendered MP4s (and frame stills/thumbnails) are served over HTTP from `/media/<project>/...` (strictly confined to the projects directory, with byte-range support so `<video>` seeking works).
+
+The dashboard distinguishes **pending** edits (recorded since the last assemble run) from **applied** ones, so you always know whether the cut on screen reflects your changes. `serve` binds to `127.0.0.1` by default now that it can mutate review state (`--host 0.0.0.0` to opt into LAN exposure); nothing here publishes.
 
 ## Captions, Frames, And Visual Drafts
 

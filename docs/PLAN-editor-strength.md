@@ -62,3 +62,24 @@ Export-only: no import path, no publishing.
 - Library/cross-project work, tiers/routing, generation APIs (Phases 3/5/6 —
   blocked on work that is not in this tree).
 - Anything past the local manual queue (D9: out of scope, permanently).
+
+## Round 2 (2026-07-19): the served dashboard editor
+
+Workstreams A–D landed in PR #6. This round finishes issue #5's interactive piece
+and the Phase 4 `serve` editor (`AGENT_PLAN.md` §4 Phase 4.3, decision D2 — the
+dashboard IS the editor):
+
+- `speech.py` gains `create_selection_candidate` (explicit transcript word-index
+  range; CLI `speech-clip --words START:END`) — the click-to-create path.
+- `serve` runs a ThreadingHTTPServer with a localhost JSON API (`/api/approve-clip`,
+  `approve-assembly`, `speech-clip`, `edit`, `clear-edits`, `reassemble`, `render`)
+  wrapping the existing sidecar writers, plus range-capable `/media/<project>/…`
+  serving confined to the projects dir. Dashboard responses are `no-store` (a
+  same-second rebuild is finer than Last-Modified resolution). Binds 127.0.0.1 by
+  default now that it mutates review state.
+- Dashboard v3 payload adds the transcript word timeline, per-assembly
+  pending/applied edit split, and HTTP media paths; the page grows editor controls
+  (approve, per-segment nudge/drop/move/card-text, apply/discard/revert edits,
+  re-render, `<video>` playback) that appear only when the API answers.
+- Still deferred to later phases: multi-lane timeline view (needs Phase 2 lanes),
+  library drawer (needs the library work not in this tree), proxy render preset.
