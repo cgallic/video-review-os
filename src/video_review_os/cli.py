@@ -17,6 +17,7 @@ from .export import export_assemblies
 from .ingest import discover_videos, ingest_many, ingest_video
 from .library import library_search, write_library_index
 from .posting import create_assembly_post_queue, create_post_queue
+from .quote import QUOTE_STATUSES, add_quote, list_quotes, set_quote_status
 from .render import render_assemblies, render_project
 from .scenes import extract_project_scenes
 from .silence import detect_silence
@@ -171,6 +172,57 @@ def main(argv: list[str] | None = None) -> int:
             print(write_library_index(config))
             return 0
         print("usage: video-review-os library {speech-search,index} ...", file=sys.stderr)
+        return 1
+
+    if args.command == "quote":
+        if args.quote_command is None:
+            print("usage: video-review-os quote {add,status,list} ...", file=sys.stderr)
+            return 1
+        project_dir = resolve_project(args.project, config)
+        if args.quote_command == "add":
+            words = None
+            if args.words:
+                start_word, sep, end_word = args.words.partition(":")
+                if not sep:
+                    print("quote add: --words expects START:END", file=sys.stderr)
+                    return 1
+                words = (int(start_word), int(end_word))
+            try:
+                quote = add_quote(
+                    project_dir,
+                    query=args.query,
+                    hit_index=args.hit,
+                    words=words,
+                    from_candidate=args.from_candidate,
+                    start=args.start,
+                    end=args.end,
+                    text=args.text,
+                    tags=args.tags,
+                    speaker=args.speaker,
+                    speaker_role=args.speaker_role,
+                )
+            except ValueError as error:
+                print(f"quote add: {error}", file=sys.stderr)
+                return 1
+            print(f"{quote['quote_id']}  {quote['start']:.3f}-{quote['end']:.3f}  {quote['status']}  {quote['text']}")
+            return 0
+        if args.quote_command == "status":
+            try:
+                quote = set_quote_status(
+                    project_dir, args.quote_id, args.status, note=args.note, superseded_by=args.superseded_by
+                )
+            except ValueError as error:
+                print(f"quote status: {error}", file=sys.stderr)
+                return 1
+            print(f"{quote['quote_id']}  {quote['status']}")
+            return 0
+        if args.quote_command == "list":
+            quotes = list_quotes(project_dir, status=args.status, tag=args.tag)
+            for quote in quotes:
+                print(f"{quote['quote_id']}  {quote['status']}  {quote['start']:.3f}-{quote['end']:.3f}  {quote['text']}")
+            print(f"{len(quotes)} quote(s)")
+            return 0
+        print("usage: video-review-os quote {add,status,list} ...", file=sys.stderr)
         return 1
 
     if args.command == "draft-copy":
@@ -473,6 +525,47 @@ def build_parser() -> argparse.ArgumentParser:
     library_search_cmd.add_argument("--speaker-role", default=None, help="Restrict to an assigned speaker role")
 
     library_sub.add_parser("index", help="Write library/index.json: a per-project transcript summary")
+
+    quote_parser = sub.add_parser(
+        "quote", help="Reusable, source-backed proof assets: hooks, testimonials, objection answers"
+    )
+    quote_sub = quote_parser.add_subparsers(dest="quote_command")
+
+    quote_add = quote_sub.add_parser(
+        "add",
+        help="Add a quote from a search hit, transcript selection, existing candidate, or manual range",
+    )
+    quote_add.add_argument("project")
+    quote_add.add_argument("--query", default=None, help="Create from a transcript phrase search hit")
+    quote_add.add_argument("--hit", type=int, default=0, help="0-based index into --query matches")
+    quote_add.add_argument(
+        "--words", default=None, metavar="START:END", help="Create from an explicit transcript word-index range"
+    )
+    quote_add.add_argument(
+        "--from-candidate", default=None, metavar="CLIP_ID", help="Create from an existing clip candidate"
+    )
+    quote_add.add_argument("--start", type=float, default=None, help="Manual range start seconds")
+    quote_add.add_argument("--end", type=float, default=None, help="Manual range end seconds")
+    quote_add.add_argument("--text", default=None, help="Manual range quote text (required with --start/--end)")
+    quote_add.add_argument(
+        "--tag", action="append", dest="tags", default=None, help="Repeatable, e.g. --tag testimonial --tag booking"
+    )
+    quote_add.add_argument("--speaker", default=None, help="Restrict --query hits to a diarized speaker id")
+    quote_add.add_argument("--speaker-role", default=None, help="Restrict --query hits to an assigned speaker role")
+
+    quote_status_cmd = quote_sub.add_parser("status", help="Change a quote's status")
+    quote_status_cmd.add_argument("project")
+    quote_status_cmd.add_argument("quote_id")
+    quote_status_cmd.add_argument("status", choices=list(QUOTE_STATUSES))
+    quote_status_cmd.add_argument("--note", default=None)
+    quote_status_cmd.add_argument(
+        "--superseded-by", default=None, metavar="QUOTE_ID", help="Required when status is superseded"
+    )
+
+    quote_list_cmd = quote_sub.add_parser("list", help="List quotes, optionally filtered")
+    quote_list_cmd.add_argument("project")
+    quote_list_cmd.add_argument("--status", default=None, choices=list(QUOTE_STATUSES))
+    quote_list_cmd.add_argument("--tag", default=None)
 
     draft = sub.add_parser("draft-copy", help="Create draft copy sidecars")
     draft.add_argument("project")
