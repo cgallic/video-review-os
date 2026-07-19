@@ -67,6 +67,20 @@ def sha256_text(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
+def compute_transcript_hash(transcript: dict[str, Any]) -> str:
+    """Content hash over transcript words + segments (ignores volatile fields like
+    ``created_at``/``diarized_at``), so re-transcription or re-diarization with
+    different content is detectable (issue #11 lineage/staleness)."""
+    parts: list[str] = []
+    for word in transcript.get("words") or []:
+        parts.append(
+            f"w|{word.get('word', '')}|{word.get('start', '')}|{word.get('end', '')}|{word.get('speaker_id') or ''}"
+        )
+    for segment in transcript.get("segments") or []:
+        parts.append(f"s|{segment.get('start', '')}|{segment.get('end', '')}|{segment.get('text', '')}")
+    return sha256_text("\n".join(parts))
+
+
 def slugify(value: str, fallback: str = "video") -> str:
     slug = re.sub(r"[^a-zA-Z0-9]+", "-", value).strip("-").lower()
     slug = re.sub(r"-{2,}", "-", slug)

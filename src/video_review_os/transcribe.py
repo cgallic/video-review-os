@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from .config import TranscriptionConfig, VideoReviewConfig
-from .utils import atomic_write_json, read_json, utc_now_iso
+from .utils import atomic_write_json, compute_transcript_hash, read_json, utc_now_iso
 
 
 class Transcriber(ABC):
@@ -185,7 +185,7 @@ def transcript_artifact(
     errors: list[str],
     metadata: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    return {
+    artifact = {
         "schema_version": "video_review_os.transcript.v1",
         "created_at": utc_now_iso(),
         "project_id": source["project_id"],
@@ -197,6 +197,8 @@ def transcript_artifact(
         "errors": errors,
         "metadata": metadata or {},
     }
+    artifact["transcript_sha256"] = compute_transcript_hash(artifact)
+    return artifact
 
 
 def _segments_from_whisper(raw_segments: list[dict[str, Any]]) -> list[dict[str, Any]]:

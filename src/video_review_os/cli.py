@@ -10,11 +10,18 @@ from .assembly import build_assemblies
 from .captions import build_assembly_captions, write_project_captions
 from .clip_select import select_project_clips
 from .config import VideoReviewConfig, write_example_config
+from .content_export import EXPORT_FORMATS, export_ad_brief, export_brain, export_hooks, export_kai_brief, export_quotes
 from .copy import draft_project_copy
 from .dashboard import build_dashboard
+from .dedupe import DEDUPE_DIMENSIONS, best_quotes, dedupe_library, dedupe_project
+from .diarization import assign_speaker_role, diarize_project, known_speakers, speaker_role_map
 from .export import export_assemblies
 from .ingest import discover_videos, ingest_many, ingest_video
+from .intent import INTENTS, PROFILES, filter_candidates, score_project
+from .library import library_search, write_library_index
+from .lineage import check_staleness, describe_ref, list_refs
 from .posting import create_assembly_post_queue, create_post_queue
+from .quote import QUOTE_STATUSES, add_quote, list_quotes, set_quote_status
 from .render import render_assemblies, render_project
 from .scenes import extract_project_scenes
 from .silence import detect_silence
@@ -61,13 +68,22 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "speech-search":
         project = resolve_project(args.project, config)
         try:
-            matches = search_transcript(project, args.query)
+            matches = search_transcript(project, args.query, speaker=args.speaker, speaker_role=args.speaker_role)
         except ValueError as error:
             print(f"speech-search: {error}", file=sys.stderr)
             return 1
-        hits_path = write_speech_hits(project, args.query, matches)
+        hits_path = write_speech_hits(project, args.query, matches, speaker=args.speaker, speaker_role=args.speaker_role)
         for idx, match in enumerate(matches, start=1):
-            print(f"speech-hit-{idx:03d}  {match['start']:.3f}-{match['end']:.3f}  {match['text']}")
+            speaker_bits = "  ".join(
+                bit
+                for bit in (
+                    f"speaker={match['speaker_id']}" if match.get("speaker_id") else "",
+                    f"role={match['speaker_role']}" if match.get("speaker_role") else "",
+                )
+                if bit
+            )
+            suffix = f"  [{speaker_bits}]" if speaker_bits else ""
+            print(f"speech-hit-{idx:03d}  {match['start']:.3f}-{match['end']:.3f}  {match['text']}{suffix}")
         print(f"{len(matches)} match(es)")
         print(hits_path)
         return 0
@@ -99,11 +115,188 @@ def main(argv: list[str] | None = None) -> int:
                     margin_before=margin_before,
                     margin_after=margin_after,
                     hit_index=args.hit,
+                    speaker=args.speaker,
+                    speaker_role=args.speaker_role,
                 )
         except ValueError as error:
             print(f"speech-clip: {error}", file=sys.stderr)
             return 1
         print(f"{candidate['clip_id']}  {candidate['start']:.3f}-{candidate['end']:.3f}  {candidate['decision']}")
+        return 0
+
+    if args.command == "diarize":
+        print(diarize_project(resolve_project(args.project, config), config))
+        return 0
+
+    if args.command == "speakers":
+        project = resolve_project(args.project, config)
+        from .utils import read_json as _read_json
+
+        transcript_path = project / "transcript.json"
+        transcript = _read_json(transcript_path) if transcript_path.exists() else {}
+        speakers = transcript.get("diarization", {}).get("speakers") or known_speakers(transcript)
+        roles = speaker_role_map(project)
+        if not speakers:
+            print("No diarized speakers. Run `diarize` first (requires a diarization provider).")
+        for speaker_id in speakers:
+            role = roles.get(speaker_id, "(unassigned)")
+            print(f"{speaker_id}  role={role}")
+        return 0
+
+    if args.command == "assign-speaker":
+        try:
+            path = assign_speaker_role(
+                resolve_project(args.project, config), args.speaker_id, args.role, label=args.label
+            )
+        except ValueError as error:
+            print(f"assign-speaker: {error}", file=sys.stderr)
+            return 1
+        print(path)
+        return 0
+
+    if args.command == "library":
+        if args.library_command == "speech-search":
+            try:
+                results = library_search(
+                    config,
+                    args.query,
+                    project=args.project,
+                    min_score=args.min_score,
+                    speaker=args.speaker,
+                    speaker_role=args.speaker_role,
+                )
+            except ValueError as error:
+                print(f"library speech-search: {error}", file=sys.stderr)
+                return 1
+            for result in results:
+                print(f"{result['ref']}  {result['text']}")
+            print(f"{len(results)} match(es)")
+            return 0
+        if args.library_command == "index":
+            print(write_library_index(config))
+            return 0
+        if args.library_command == "dedupe":
+            report = dedupe_library(config, by=args.by, apply=not args.dry_run)
+            _print_dedupe_report(report, dry_run=args.dry_run)
+            return 0
+        if args.library_command == "best-quote":
+            try:
+                results = best_quotes(config, args.query, limit=args.limit, by=args.by)
+            except ValueError as error:
+                print(f"library best-quote: {error}", file=sys.stderr)
+                return 1
+            for result in results:
+                print(f"{result['ref']}  {result['text']}")
+            print(f"{len(results)} result(s)")
+            return 0
+        print("usage: video-review-os library {speech-search,index,dedupe,best-quote} ...", file=sys.stderr)
+        return 1
+
+    if args.command == "dedupe":
+        project_dir = resolve_project(args.project, config)
+        report = dedupe_project(project_dir, by=args.by, apply=not args.dry_run)
+        _print_dedupe_report(report, dry_run=args.dry_run)
+        return 0
+
+    if args.command == "lineage":
+        project_dir = resolve_project(args.project, config)
+        if args.stale:
+            findings = check_staleness(project_dir)
+            for finding in findings:
+                print(f"{finding['ref']}  {finding['reason']}")
+            print(f"{len(findings)} stale finding(s)")
+            return 0
+        if args.ref is None:
+            for ref in list_refs(project_dir):
+                print(ref)
+            return 0
+        try:
+            result = describe_ref(project_dir, args.ref)
+        except ValueError as error:
+            print(f"lineage: {error}", file=sys.stderr)
+            return 1
+        node = result["node"]
+        print(f"{node['ref']}  ({node['kind']})")
+        for key, value in node["meta"].items():
+            if value is not None:
+                print(f"  {key}: {value}")
+        print("ancestors:")
+        for ancestor in result["ancestors"]:
+            print(f"  {ancestor}")
+        print("children:")
+        for child in result["children"]:
+            print(f"  {child}")
+        return 0
+
+    if args.command == "quote":
+        if args.quote_command is None:
+            print("usage: video-review-os quote {add,status,list} ...", file=sys.stderr)
+            return 1
+        project_dir = resolve_project(args.project, config)
+        if args.quote_command == "add":
+            words = None
+            if args.words:
+                start_word, sep, end_word = args.words.partition(":")
+                if not sep:
+                    print("quote add: --words expects START:END", file=sys.stderr)
+                    return 1
+                words = (int(start_word), int(end_word))
+            try:
+                quote = add_quote(
+                    project_dir,
+                    query=args.query,
+                    hit_index=args.hit,
+                    words=words,
+                    from_candidate=args.from_candidate,
+                    start=args.start,
+                    end=args.end,
+                    text=args.text,
+                    tags=args.tags,
+                    speaker=args.speaker,
+                    speaker_role=args.speaker_role,
+                )
+            except ValueError as error:
+                print(f"quote add: {error}", file=sys.stderr)
+                return 1
+            print(f"{quote['quote_id']}  {quote['start']:.3f}-{quote['end']:.3f}  {quote['status']}  {quote['text']}")
+            return 0
+        if args.quote_command == "status":
+            try:
+                quote = set_quote_status(
+                    project_dir, args.quote_id, args.status, note=args.note, superseded_by=args.superseded_by
+                )
+            except ValueError as error:
+                print(f"quote status: {error}", file=sys.stderr)
+                return 1
+            print(f"{quote['quote_id']}  {quote['status']}")
+            return 0
+        if args.quote_command == "list":
+            quotes = list_quotes(project_dir, status=args.status, tag=args.tag)
+            for quote in quotes:
+                print(f"{quote['quote_id']}  {quote['status']}  {quote['start']:.3f}-{quote['end']:.3f}  {quote['text']}")
+            print(f"{len(quotes)} quote(s)")
+            return 0
+        print("usage: video-review-os quote {add,status,list} ...", file=sys.stderr)
+        return 1
+
+    if args.command == "score":
+        from .utils import read_json as _read_json
+
+        project_dir = resolve_project(args.project, config)
+        try:
+            score_project(project_dir, args.profile)
+        except (ValueError, FileNotFoundError) as error:
+            print(f"score: {error}", file=sys.stderr)
+            return 1
+        doc = _read_json(project_dir / "clips.json")
+        candidates = filter_candidates(doc, intent=args.intent, profile=args.profile, min_score=args.min_score)
+        for candidate in candidates:
+            result = candidate["profile_scores"][args.profile]
+            print(
+                f"{candidate['clip_id']}  intent={candidate['intent']}({candidate['intent_confidence']:.2f})  "
+                f"{args.profile}={result['score']:.1f}  decision={candidate['decision']}"
+            )
+        print(f"{len(candidates)}/{len(doc.get('candidates', []))} candidate(s)")
         return 0
 
     if args.command == "draft-copy":
@@ -163,6 +356,28 @@ def main(argv: list[str] | None = None) -> int:
                 continue
             print(entry["path"])
         print(manifest_path)
+        return 0
+
+    if args.command in {"export-quotes", "export-hooks"}:
+        project_dir = resolve_project(args.project, config)
+        exporter = export_quotes if args.command == "export-quotes" else export_hooks
+        try:
+            print(exporter(project_dir, fmt=args.format))
+        except ValueError as error:
+            print(f"{args.command}: {error}", file=sys.stderr)
+            return 1
+        return 0
+
+    if args.command == "export-ad-brief":
+        print(export_ad_brief(resolve_project(args.project, config)))
+        return 0
+
+    if args.command == "export-brain":
+        print(export_brain(resolve_project(args.project, config)))
+        return 0
+
+    if args.command == "export-kai-brief":
+        print(export_kai_brief(resolve_project(args.project, config)))
         return 0
 
     if args.command == "render-assemblies":
@@ -346,6 +561,10 @@ def build_parser() -> argparse.ArgumentParser:
     speech_search = sub.add_parser("speech-search", help="Find a spoken phrase in the transcript; writes speech_hits.json")
     speech_search.add_argument("project")
     speech_search.add_argument("query")
+    speech_search.add_argument("--speaker", default=None, help="Restrict to a diarized speaker id (e.g. speaker_2)")
+    speech_search.add_argument(
+        "--speaker-role", default=None, help="Restrict to a speaker role assigned via `assign-speaker`"
+    )
 
     speech_clip = sub.add_parser(
         "speech-clip", help="Create a quality-gated clip candidate from a spoken phrase (reject never renders)"
@@ -362,6 +581,136 @@ def build_parser() -> argparse.ArgumentParser:
     speech_clip.add_argument("--margin-before", type=float, default=None, help="Lead margin seconds (overrides --margin)")
     speech_clip.add_argument("--margin-after", type=float, default=None, help="Trail margin seconds (overrides --margin)")
     speech_clip.add_argument("--hit", type=int, default=0, help="0-based index into the speech hits to use")
+    speech_clip.add_argument(
+        "--speaker", default=None, help="Restrict phrase hits to a diarized speaker id (e.g. speaker_2)"
+    )
+    speech_clip.add_argument(
+        "--speaker-role", default=None, help="Restrict phrase hits to a speaker role assigned via `assign-speaker`"
+    )
+
+    diarize = sub.add_parser(
+        "diarize", help="Assign speaker ids to transcript words via the configured diarization provider (optional)"
+    )
+    diarize.add_argument("project")
+
+    speakers = sub.add_parser("speakers", help="List diarized speaker ids and their assigned roles")
+    speakers.add_argument("project")
+
+    assign_speaker = sub.add_parser(
+        "assign-speaker", help="Manually assign or correct the role for a diarized speaker id"
+    )
+    assign_speaker.add_argument("project")
+    assign_speaker.add_argument("speaker_id")
+    assign_speaker.add_argument("role", help="Free-text role, e.g. customer, founder, agent, host")
+    assign_speaker.add_argument("--label", default=None, help="Optional human-readable name for this speaker")
+
+    library = sub.add_parser(
+        "library", help="Archive-wide commands across every ingested project (read-only)"
+    )
+    library_sub = library.add_subparsers(dest="library_command")
+
+    library_search_cmd = library_sub.add_parser(
+        "speech-search", help="Search a spoken phrase across every project's transcript"
+    )
+    library_search_cmd.add_argument("query")
+    library_search_cmd.add_argument("--project", default=None, help="Restrict to a single project id")
+    library_search_cmd.add_argument(
+        "--min-score", type=float, default=None, help="Minimum transcript word-confidence, 0-100"
+    )
+    library_search_cmd.add_argument("--speaker", default=None, help="Restrict to a diarized speaker id")
+    library_search_cmd.add_argument("--speaker-role", default=None, help="Restrict to an assigned speaker role")
+
+    library_sub.add_parser("index", help="Write library/index.json: a per-project transcript summary")
+
+    library_dedupe_cmd = library_sub.add_parser(
+        "dedupe", help="Find near-duplicate quotes across every project and mark weaker ones superseded"
+    )
+    library_dedupe_cmd.add_argument("--by", choices=list(DEDUPE_DIMENSIONS), default="both")
+    library_dedupe_cmd.add_argument(
+        "--dry-run", action="store_true", help="Report duplicate groups without changing any quote status"
+    )
+
+    library_best_quote_cmd = library_sub.add_parser(
+        "best-quote", help="Search, dedupe, and rank the strongest source-backed moments for a topic"
+    )
+    library_best_quote_cmd.add_argument("query")
+    library_best_quote_cmd.add_argument("--limit", type=int, default=10, help="Max results, clamped to 1-10")
+    library_best_quote_cmd.add_argument("--by", choices=list(DEDUPE_DIMENSIONS), default="both")
+
+    dedupe_cmd = sub.add_parser(
+        "dedupe", help="Find near-duplicate quotes in one project and mark weaker ones superseded (never deletes)"
+    )
+    dedupe_cmd.add_argument("project")
+    dedupe_cmd.add_argument("--by", choices=list(DEDUPE_DIMENSIONS), default="both")
+    dedupe_cmd.add_argument(
+        "--dry-run", action="store_true", help="Report duplicate groups without changing any quote status"
+    )
+
+    lineage_cmd = sub.add_parser(
+        "lineage", help="Show an artifact's ancestry/children, or a staleness report (source_video -> ... -> post_queue_item)"
+    )
+    lineage_cmd.add_argument("project")
+    lineage_cmd.add_argument(
+        "ref", nargs="?", default=None, help="A lineage ref, e.g. candidate:clip-001. Omit to list known refs."
+    )
+    lineage_cmd.add_argument(
+        "--stale",
+        action="store_true",
+        help="Report approvals/quotes whose source lineage no longer matches the current artifacts",
+    )
+
+    quote_parser = sub.add_parser(
+        "quote", help="Reusable, source-backed proof assets: hooks, testimonials, objection answers"
+    )
+    quote_sub = quote_parser.add_subparsers(dest="quote_command")
+
+    quote_add = quote_sub.add_parser(
+        "add",
+        help="Add a quote from a search hit, transcript selection, existing candidate, or manual range",
+    )
+    quote_add.add_argument("project")
+    quote_add.add_argument("--query", default=None, help="Create from a transcript phrase search hit")
+    quote_add.add_argument("--hit", type=int, default=0, help="0-based index into --query matches")
+    quote_add.add_argument(
+        "--words", default=None, metavar="START:END", help="Create from an explicit transcript word-index range"
+    )
+    quote_add.add_argument(
+        "--from-candidate", default=None, metavar="CLIP_ID", help="Create from an existing clip candidate"
+    )
+    quote_add.add_argument("--start", type=float, default=None, help="Manual range start seconds")
+    quote_add.add_argument("--end", type=float, default=None, help="Manual range end seconds")
+    quote_add.add_argument("--text", default=None, help="Manual range quote text (required with --start/--end)")
+    quote_add.add_argument(
+        "--tag", action="append", dest="tags", default=None, help="Repeatable, e.g. --tag testimonial --tag booking"
+    )
+    quote_add.add_argument("--speaker", default=None, help="Restrict --query hits to a diarized speaker id")
+    quote_add.add_argument("--speaker-role", default=None, help="Restrict --query hits to an assigned speaker role")
+
+    quote_status_cmd = quote_sub.add_parser("status", help="Change a quote's status")
+    quote_status_cmd.add_argument("project")
+    quote_status_cmd.add_argument("quote_id")
+    quote_status_cmd.add_argument("status", choices=list(QUOTE_STATUSES))
+    quote_status_cmd.add_argument("--note", default=None)
+    quote_status_cmd.add_argument(
+        "--superseded-by", default=None, metavar="QUOTE_ID", help="Required when status is superseded"
+    )
+
+    quote_list_cmd = quote_sub.add_parser("list", help="List quotes, optionally filtered")
+    quote_list_cmd.add_argument("project")
+    quote_list_cmd.add_argument("--status", default=None, choices=list(QUOTE_STATUSES))
+    quote_list_cmd.add_argument("--tag", default=None)
+
+    score = sub.add_parser(
+        "score",
+        help="Classify candidate intent and score against a platform/use-case profile "
+        "(additive; never changes quality gate decisions)",
+    )
+    score.add_argument("project")
+    score.add_argument("--profile", required=True, choices=list(PROFILES))
+    score.add_argument("--intent", default=None, choices=list(INTENTS), help="Only print candidates with this intent")
+    score.add_argument(
+        "--min-score", type=float, default=None, help="Only print candidates scoring at or above this (0-100)"
+    )
 
     draft = sub.add_parser("draft-copy", help="Create draft copy sidecars")
     draft.add_argument("project")
@@ -406,6 +755,33 @@ def build_parser() -> argparse.ArgumentParser:
     )
     export_edl_cmd.add_argument("project")
     export_edl_cmd.add_argument("--assembly", default=None, help="Export only this assembly id")
+
+    export_quotes_cmd = sub.add_parser(
+        "export-quotes", help="Export approved/used quotes as evidence-backed content (local file only, never publishes)"
+    )
+    export_quotes_cmd.add_argument("project")
+    export_quotes_cmd.add_argument("--format", choices=list(EXPORT_FORMATS), default="markdown")
+
+    export_hooks_cmd = sub.add_parser(
+        "export-hooks", help="Export hook-intent evidence-backed content (local file only, never publishes)"
+    )
+    export_hooks_cmd.add_argument("project")
+    export_hooks_cmd.add_argument("--format", choices=list(EXPORT_FORMATS), default="markdown")
+
+    export_ad_brief_cmd = sub.add_parser(
+        "export-ad-brief", help="Export a creative ad brief grouped by intent (local file only, markdown)"
+    )
+    export_ad_brief_cmd.add_argument("project")
+
+    export_brain_cmd = sub.add_parser(
+        "export-brain", help="Export a machine-readable evidence bundle for Brain (local file only, JSON)"
+    )
+    export_brain_cmd.add_argument("project")
+
+    export_kai_brief_cmd = sub.add_parser(
+        "export-kai-brief", help="Export a content brief for Kai CMO workflows (local file only, markdown)"
+    )
+    export_kai_brief_cmd.add_argument("project")
 
     render_assemblies_cmd = sub.add_parser(
         "render-assemblies", help="Render the auto-generated assembly drafts (reject never renders)"
@@ -552,6 +928,13 @@ def run_once(
         if post_queue:
             create_assembly_post_queue(project)
     return projects
+
+
+def _print_dedupe_report(report: dict, dry_run: bool) -> None:
+    for group in report["groups"]:
+        print(f"keep={group['keep']}  supersede={','.join(group['superseded'])}")
+    suffix = " (dry run, not applied)" if dry_run else ""
+    print(f"{report['superseded_count']} quote(s) marked superseded{suffix}")
 
 
 def _split_edit_spec(spec: str, flag: str, shape: str) -> tuple[str, str]:

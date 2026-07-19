@@ -35,6 +35,13 @@ Video Review OS is for the first-pass review work that happens before a clip bec
 - Build `dashboard.json` and a static `index.html` review dashboard.
 - Track local approval state tied to the exact source hash, time range, and transcript text.
 - Prepare `post_queue.json` only for clips that are approved and rendered.
+- Diarize transcripts with an optional, pluggable provider so search and clipping can filter by speaker id or role.
+- Search spoken phrases across every ingested project at once — archive mining, not just one-video clipping.
+- Capture reusable proof assets (hooks, testimonials, objection answers) into a durable, source-backed quote ledger, independent of whether a clip ever renders.
+- Classify candidate/quote intent and score them against platform profiles (TikTok, testimonial, ad hook, case study) as an additive layer on top of the quality gate.
+- Dedupe near-identical or overlapping quotes — within a project or across the whole library — and surface the best version of a topic.
+- Track lineage from source video through transcript, quote, candidate, storyboard, assembly, render, and post queue, and detect when an upstream change leaves an approval or quote stale.
+- Export evidence-backed quote banks, hooks, ad briefs, and Brain/Kai handoff bundles as local files. Nothing here publishes.
 
 ## What You Get From One Run
 
@@ -43,7 +50,7 @@ Video Review OS is for the first-pass review work that happens before a clip bec
 | Source project folder | A clean local folder for each raw video. |
 | `source.json` | File hash, original path, active path, media metadata, streams, codecs, and safety state. |
 | `transcript.json` | Transcript segments and word timestamps when transcription is configured. |
-| `clips.json` | Candidate clip ranges with `keep`, `trim`, `review`, or `reject` decisions. |
+| `clips.json` | Candidate clip ranges with `keep`, `trim`, `review`, or `reject` decisions. Candidates also carry a `transcript_sha256` lineage ref and, once `score` has run, an additive `intent`/`intent_confidence`/`profile_scores` layer that never changes the decision. |
 | `tags.json` | Content tag record for the source: event type, performer, venue, energy, vocal presence, orientation, `usable_vertical`, and a first-class content `bucket`. |
 | `quality_gate` entries | Audience-first flags plus `repair_ops` (actionable trim/drop/lead-in instructions) for each candidate. |
 | `silence.json` | Detected audio dead-air intervals (`silencedetect`) the assembly layer drops. |
@@ -53,8 +60,12 @@ Video Review OS is for the first-pass review work that happens before a clip bec
 | `assembly_captions.json` + `captions/assemblies/` | Full-timeline SRT/VTT for each assembly, plus per-segment SRTs burned into renders. |
 | `assembly_post_queue.json` | Manual post queue for approved, rendered assemblies. Auto-publishing remains disabled. |
 | `speech_hits.json` | Timestamp-backed transcript search hits from `speech-search` (speaker-aware schema, diarization-ready). |
+| `speaker_roles.json` | Manually assigned/corrected speaker roles (e.g. `speaker_2` → `customer`), keyed by diarized speaker id. |
+| `quote_ledger.json` | Reusable, source-backed proof assets (hooks, testimonials, objection answers) with a `candidate → approved → used` (or `rejected`/`superseded`) status lifecycle. |
 | `assembly_edits.json` | Human edit ops (nudge/drop/move/card text) addressed by stable segment uid, applied at assemble time. |
 | `exports/` + `exports.json` | OpenTimelineIO (`.otio`) and CMX3600 (`.edl`) interchange exports per assembly, with signature-based staleness tracking. |
+| `exports/content/` | Evidence-backed content exports: `quotes`/`hooks` (markdown or json), `ad_brief.md`, `brain.json`, `kai_brief.md`. Local files only — never published. |
+| `library/index.json` | Cross-project transcript summary built by `library index`, one row per ingested project. |
 | `captions/` | SRT and VTT caption sidecars for visible candidates. |
 | `captions.json` | Caption manifest with cue counts and source signature. |
 | `scenes/` | Frame stills extracted from candidate clip ranges. |
@@ -255,6 +266,18 @@ Three surfaces let a human (or any kind of editor) steer the edit without hand-e
 - **Nudge, drop, move, retitle.** Every resolved assembly segment carries a stable `segment_uid` that survives re-assembly. `edit-assembly <project> <asm-id> --nudge-in UID:0.5 --nudge-out UID:-0.3 --drop UID --move UID:2 --card-text UID:"New title"` records ops in `assembly_edits.json`; the next `assemble` applies them (clamped, never inverting a range, never dropping the last source segment), records `applied_edits`/`unmatched_edits`, and recomputes `assembly_signature` — so every hand edit invalidates prior approvals.
 - **Open the draft in a real NLE.** `export-otio` writes an OpenTimelineIO `.otio` timeline (source segments as clips with media references, cards as gaps with markers) and `export-edl` writes CMX3600 EDL — both stdlib-only, deterministic, and recorded in `exports.json` with the `assembly_signature` they were cut from, so stale exports are detectable. Export-only interchange: rejected or non-renderable assemblies are never exported.
 
+## Archive Mining: Library Search, Quotes, Intent, Dedupe, Lineage, Exports
+
+Past a certain point, the most valuable thing in a growing local library isn't the next raw video — it's a proof point you already recorded six projects ago. These pieces turn the repo from single-video clipping into archive mining, entirely on top of the same review-only, approval-safe posture as everything else here.
+
+- **Speaker-aware transcripts (optional).** `diarize <project>` runs a pluggable provider (`none` by default; point `provider = "generic-http"` at your own endpoint) that assigns a `speaker_id` to transcript words. Diarization is never required — transcripts without it stay valid, and `speech-search`/`speech-clip` gain `--speaker`/`--speaker-role` filters once it's run. Roles (`customer`, `founder`, `agent`, ...) are corrected independently via `assign-speaker <project> <speaker_id> <role>`, written to `speaker_roles.json` — a role fix never requires re-diarizing.
+- **Cross-project search.** `library speech-search "<phrase>"` searches every ingested project's transcript at once and returns stable, project-qualified refs (`kai-demo-001::124.2-131.8`) instead of loose prose. Like project-level search, it is strictly read-only. `library index` writes a per-project transcript summary to `library/index.json`.
+- **A durable quote ledger.** `quote add <project>` turns a search hit, an explicit transcript word range, an existing clip candidate, or a manually provided range into a `quote_ledger.json` entry — a reusable proof asset (hook, testimonial, objection answer) that doesn't depend on a clip ever being rendered. `quote status <project> <quote_id> <status>` moves it through `candidate → approved → used` (or `rejected`/`superseded`); only `approved`/`used` quotes are ever treated as exportable proof.
+- **Intent + platform scoring.** `score <project> --profile {tiktok,testimonial,ad-hook,case-study}` classifies each candidate's intent (`hook`, `objection`, `testimonial`, `cta`, ...) and scores it against a platform profile, storing both as an additive layer on `clips.json` alongside — never instead of — the quality gate's own `decision`.
+- **Dedupe + best quote.** `dedupe <project>` (or `library dedupe` for the whole archive) groups near-duplicate quotes — overlapping source ranges and/or near-identical transcript text — and marks the weaker one `superseded` with a pointer to the stronger one. It never deletes, and it never touches a quote a person already approved or used. `library best-quote "<topic>"` composes search, dedupe, and ranking into the top 3–10 source-backed moments for a topic across the whole library.
+- **Lineage.** Every generated artifact already carries its parents implicitly (source hash, transcript hash, `clip_candidate_id`, `assembly_signature`, ...); `lineage <project> [ref]` makes that explicit — printing one artifact's ancestors and children (or every known ref, with no ref given). `lineage <project> --stale` re-derives each approval's key/signature and each quote's source candidate from the *current* artifacts and reports anything that has drifted since — e.g. a re-run of `select-clips` that shifted a range out from under an existing approval.
+- **Evidence-backed exports.** `export-quotes`/`export-hooks` (`--format markdown|json`), `export-ad-brief`, `export-brain`, and `export-kai-brief` package the ledger's approved/used quotes (plus separately-approved candidates) as local files under `exports/content/` — every item keeps its source project, filename, hash, timestamp range, transcript text, and a stable ref. Exports are local-file only; nothing here sends or publishes anything, and a rejected clip or an unapproved quote never appears in one.
+
 ## The Dashboard Is The Editor (`serve`)
 
 `video-review-os serve` upgrades the static dashboard into a full review-and-edit surface. It runs the file-drop watcher, serves the dashboard, and exposes a localhost JSON API that the page's editor controls call — every endpoint is a thin wrapper over the exact same sidecar writers the CLI uses, so reject rules, approval signatures, and review-only policy apply unchanged. Opened as a plain file (no server), the same dashboard stays read-only: the editor controls only appear when `/api/health` answers.
@@ -406,6 +429,26 @@ video-review-os --config config.toml visuals projects/sample-video-abc123
 video-review-os --config config.toml silence projects/sample-video-abc123
 video-review-os --config config.toml speech-search projects/sample-video-abc123 "pricing was easy"
 video-review-os --config config.toml speech-clip projects/sample-video-abc123 "pricing was easy" --margin 0.4
+video-review-os --config config.toml diarize projects/sample-video-abc123
+video-review-os --config config.toml speakers projects/sample-video-abc123
+video-review-os --config config.toml assign-speaker projects/sample-video-abc123 speaker_1 founder
+video-review-os --config config.toml speech-search projects/sample-video-abc123 "pricing" --speaker-role founder
+video-review-os --config config.toml library speech-search "pricing was easy"
+video-review-os --config config.toml library index
+video-review-os --config config.toml library dedupe --by transcript
+video-review-os --config config.toml library best-quote "pricing objection"
+video-review-os --config config.toml quote add projects/sample-video-abc123 --from-candidate speech-001 --tag testimonial --tag booking
+video-review-os --config config.toml quote status projects/sample-video-abc123 quote_20260719_001 approved
+video-review-os --config config.toml quote list projects/sample-video-abc123 --status approved
+video-review-os --config config.toml score projects/sample-video-abc123 --profile tiktok
+video-review-os --config config.toml dedupe projects/sample-video-abc123
+video-review-os --config config.toml lineage projects/sample-video-abc123 candidate:clip-001
+video-review-os --config config.toml lineage projects/sample-video-abc123 --stale
+video-review-os --config config.toml export-quotes projects/sample-video-abc123 --format markdown
+video-review-os --config config.toml export-hooks projects/sample-video-abc123 --format json
+video-review-os --config config.toml export-ad-brief projects/sample-video-abc123
+video-review-os --config config.toml export-brain projects/sample-video-abc123
+video-review-os --config config.toml export-kai-brief projects/sample-video-abc123
 video-review-os --config config.toml storyboard projects/sample-video-abc123
 video-review-os --config config.toml assemble projects/sample-video-abc123
 video-review-os --config config.toml edit-assembly projects/sample-video-abc123 asm-001 --nudge-in a1b2c3d4e5f6:0.5 --drop f6e5d4c3b2a1
@@ -437,6 +480,7 @@ video-review-os --config config.toml watch --interval 60
 watch_dir = "./raw"
 projects_dir = "./projects"
 dashboard_dir = "./dashboard"
+library_dir = "./library"
 
 [media]
 ffmpeg_path = "ffmpeg"
@@ -451,6 +495,13 @@ device = "cpu"
 compute_type = "int8"
 hosted_endpoint_env = "VIDEO_REVIEW_TRANSCRIBE_ENDPOINT"
 hosted_api_key_env = "VIDEO_REVIEW_TRANSCRIBE_API_KEY"
+
+[diarization]
+# Optional per-word speaker metadata. Options: none, generic-http.
+# Transcripts without diarization stay valid either way.
+provider = "none"
+hosted_endpoint_env = "VIDEO_REVIEW_DIARIZE_ENDPOINT"
+hosted_api_key_env = "VIDEO_REVIEW_DIARIZE_API_KEY"
 
 [quality_gate]
 keep_threshold = 80
@@ -553,8 +604,16 @@ include_decisions = ["keep", "trim", "review"]
 src/video_review_os/
   ingest.py
   transcribe.py
+  diarization.py
   quality_gate.py
   clip_select.py
+  speech.py
+  library.py
+  quote.py
+  intent.py
+  dedupe.py
+  lineage.py
+  content_export.py
   tagging.py
   captions.py
   scenes.py
@@ -567,6 +626,7 @@ src/video_review_os/
   dashboard.py
   approval.py
   posting.py
+  export.py
   cli.py
 tests/
 examples/
