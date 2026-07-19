@@ -20,6 +20,7 @@ from .storyboard import propose_storyboard
 from .tagging import tag_project
 from .transcribe import transcribe_project
 from .visuals import make_project_visuals
+from .watcher import watch_loop
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -181,18 +182,34 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "watch":
-        while True:
-            run_once(
-                config,
-                render=args.render,
-                burn_captions=args.burn_captions,
-                scenes=not args.no_scenes,
-                visuals=not args.no_visuals,
-                assemble=not args.no_assemble,
-                post_queue=args.post_queue,
-            )
-            build_dashboard(config)
-            time.sleep(args.interval)
+        watch_loop(
+            config,
+            interval=args.interval,
+            render=args.render,
+            burn_captions=args.burn_captions,
+            scenes=not args.no_scenes,
+            visuals=not args.no_visuals,
+            assemble=not args.no_assemble,
+            post_queue=args.post_queue,
+        )
+        return 0
+
+    if args.command == "serve":
+        from .serve import serve_dashboard
+
+        serve_dashboard(
+            config,
+            host=args.host,
+            port=args.port,
+            interval=args.interval,
+            render=args.render,
+            burn_captions=args.burn_captions,
+            scenes=not args.no_scenes,
+            visuals=not args.no_visuals,
+            assemble=not args.no_assemble,
+            post_queue=args.post_queue,
+        )
+        return 0
 
     parser.print_help()
     return 1
@@ -309,14 +326,31 @@ def build_parser() -> argparse.ArgumentParser:
     run_once_cmd.add_argument("--no-assemble", action="store_true", help="Skip storyboard and assembly generation")
     run_once_cmd.add_argument("--post-queue", action="store_true", help="Write a manual assembly post queue artifact")
 
-    watch = sub.add_parser("watch", help="Poll the watch folder and refresh review artifacts")
-    watch.add_argument("--interval", type=int, default=60)
+    watch = sub.add_parser(
+        "watch",
+        help="Poll the watch folder for new videos/folders and process only new arrivals",
+    )
+    watch.add_argument("--interval", type=int, default=30, help="Scan interval in seconds (default 30)")
     watch.add_argument("--render", action="store_true", help="Render the auto-generated assembly drafts")
     watch.add_argument("--burn-captions", action="store_true", help="Burn captions onto rendered assemblies")
     watch.add_argument("--no-scenes", action="store_true", help="Skip representative frame extraction")
     watch.add_argument("--no-visuals", action="store_true", help="Skip thumbnail and scene-card draft generation")
     watch.add_argument("--no-assemble", action="store_true", help="Skip storyboard and assembly generation")
     watch.add_argument("--post-queue", action="store_true", help="Write a manual assembly post queue artifact")
+
+    serve = sub.add_parser(
+        "serve",
+        help="Start an HTTP dashboard server + file-drop watcher. Drop videos into the watch folder to begin.",
+    )
+    serve.add_argument("--host", default="0.0.0.0", help="Bind address (default 0.0.0.0)")
+    serve.add_argument("--port", type=int, default=8080, help="HTTP port (default 8080)")
+    serve.add_argument("--interval", type=int, default=30, help="Watcher scan interval in seconds (default 30)")
+    serve.add_argument("--render", action="store_true", help="Render assembly drafts for new videos")
+    serve.add_argument("--burn-captions", action="store_true", help="Burn captions onto rendered assemblies")
+    serve.add_argument("--no-scenes", action="store_true", help="Skip frame extraction")
+    serve.add_argument("--no-visuals", action="store_true", help="Skip thumbnail and scene-card generation")
+    serve.add_argument("--no-assemble", action="store_true", help="Skip storyboard and assembly generation")
+    serve.add_argument("--post-queue", action="store_true", help="Write a manual assembly post queue artifact")
 
     return parser
 
