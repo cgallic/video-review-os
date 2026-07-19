@@ -71,22 +71,102 @@ def create_speech_candidate(
     if not 0 <= hit_index < len(matches):
         raise ValueError(f"Hit index {hit_index} is out of range; query has {len(matches)} match(es).")
     match = matches[hit_index]
+    provenance = {
+        "kind": "speech",
+        "origin": "search",
+        "query": query,
+        "hit_id": _hit_id(hit_index + 1),
+        "matched_words": list(match.get("matched_words", [])),
+    }
+    return _append_speech_candidate(
+        project_dir,
+        config,
+        source,
+        transcript,
+        phrase_start=float(match["start"]),
+        phrase_end=float(match["end"]),
+        fallback_text=str(match["text"]),
+        provenance=provenance,
+        margin_before=margin_before,
+        margin_after=margin_after,
+    )
 
+
+def create_selection_candidate(
+    project_dir: Path,
+    config: VideoReviewConfig,
+    start_word: int,
+    end_word: int,
+    margin_before: float = 0.4,
+    margin_after: float = 0.4,
+) -> dict[str, Any]:
+    """Turn an explicit transcript word range (inclusive indices into ``transcript.words``)
+    into a clip candidate — the dashboard's click-to-create path. Same margins, same
+    quality gate, same reject rules as every other candidate."""
+    source = read_json(project_dir / "source.json")
+    transcript = read_json(project_dir / "transcript.json")
+    start_word = int(start_word)
+    end_word = int(end_word)
+    if start_word > end_word:
+        start_word, end_word = end_word, start_word
+    usable = _usable_words(transcript.get("words", []))
+    if not usable:
+        raise ValueError("Transcript has no usable word timestamps; use a phrase query instead.")
+    run = [word for word in usable if start_word <= word["index"] <= end_word]
+    if not run:
+        raise ValueError(
+            f"Word range {start_word}:{end_word} matches no transcript words "
+            f"(usable indices span {usable[0]['index']}..{usable[-1]['index']})."
+        )
+    provenance = {
+        "kind": "speech",
+        "origin": "transcript_selection",
+        "query": " ".join(word["word"] for word in run),
+        "matched_words": [word["index"] for word in run],
+    }
+    return _append_speech_candidate(
+        project_dir,
+        config,
+        source,
+        transcript,
+        phrase_start=run[0]["start"],
+        phrase_end=run[-1]["end"],
+        fallback_text=provenance["query"],
+        provenance=provenance,
+        margin_before=margin_before,
+        margin_after=margin_after,
+    )
+
+
+def _append_speech_candidate(
+    project_dir: Path,
+    config: VideoReviewConfig,
+    source: dict[str, Any],
+    transcript: dict[str, Any],
+    *,
+    phrase_start: float,
+    phrase_end: float,
+    fallback_text: str,
+    provenance: dict[str, Any],
+    margin_before: float,
+    margin_after: float,
+) -> dict[str, Any]:
     margin_before = max(0.0, float(margin_before))
     margin_after = max(0.0, float(margin_after))
     media_duration = source.get("media", {}).get("duration_seconds")
-    start = max(0.0, float(match["start"]) - margin_before)
-    end = float(match["end"]) + margin_after
+    start = max(0.0, phrase_start - margin_before)
+    end = phrase_end + margin_after
     if media_duration is not None:
         end = min(end, float(media_duration))
     end = max(end, start)
+    provenance = dict(provenance, margin_before=margin_before, margin_after=margin_after)
 
     words = [
         word
         for word in _normalized_words(transcript.get("words", []))
         if word["start"] >= start - 1e-6 and word["end"] <= end + 1e-6
     ]
-    text = " ".join(word["word"] for word in words).strip() or str(match["text"])
+    text = " ".join(word["word"] for word in words).strip() or fallback_text
 
     clips_path = project_dir / "clips.json"
     if clips_path.exists():
@@ -116,14 +196,7 @@ def create_speech_candidate(
         "text_sha256": sha256_text(text),
         "words": words,
         "media_duration_seconds": media_duration,
-        "provenance": {
-            "kind": "speech",
-            "query": query,
-            "hit_id": _hit_id(hit_index + 1),
-            "matched_words": list(match.get("matched_words", [])),
-            "margin_before": margin_before,
-            "margin_after": margin_after,
-        },
+        "provenance": provenance,
     }
     candidate["quality_gate"] = evaluate_candidate(candidate, config.gate)
     candidate["decision"] = candidate["quality_gate"]["decision"]

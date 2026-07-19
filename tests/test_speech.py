@@ -4,7 +4,12 @@ from video_review_os.cli import main
 from video_review_os.clip_select import select_project_clips
 from video_review_os.config import VideoReviewConfig
 from video_review_os.render import is_renderable
-from video_review_os.speech import create_speech_candidate, search_transcript, write_speech_hits
+from video_review_os.speech import (
+    create_selection_candidate,
+    create_speech_candidate,
+    search_transcript,
+    write_speech_hits,
+)
 from video_review_os.utils import atomic_write_json, read_json
 
 SHA = "a" * 64
@@ -223,3 +228,65 @@ def test_empty_query_raises(tmp_path):
     project = make_project(tmp_path, words=words_from("some words"))
     with pytest.raises(ValueError):
         search_transcript(project, "...")
+
+
+def test_selection_candidate_from_word_range(tmp_path):
+    words = words_from("today we talk about the best part of the whole show")
+    project = make_project(tmp_path, words=words)
+    config = VideoReviewConfig()
+    candidate = create_selection_candidate(project, config, 4, 6, margin_before=0.4, margin_after=0.4)
+
+    assert candidate["clip_id"] == "speech-001"
+    assert candidate["start"] == pytest.approx(max(0.0, words[4]["start"] - 0.4))
+    assert candidate["end"] == pytest.approx(words[6]["end"] + 0.4)
+    provenance = candidate["provenance"]
+    assert provenance["kind"] == "speech"
+    assert provenance["origin"] == "transcript_selection"
+    assert provenance["query"] == "the best part"
+    assert provenance["matched_words"] == [4, 5, 6]
+    # same gate as automatic candidates
+    assert candidate["quality_gate"]["schema_version"] == "video_review_os.quality_gate.v2"
+    assert candidate["decision"] == candidate["quality_gate"]["decision"]
+    assert read_json(project / "clips.json")["candidates"][-1]["clip_id"] == "speech-001"
+
+
+def test_selection_candidate_normalizes_swapped_indices(tmp_path):
+    words = words_from("today we talk about the best part of the whole show")
+    project = make_project(tmp_path, words=words)
+    candidate = create_selection_candidate(project, VideoReviewConfig(), 6, 4)
+    assert candidate["provenance"]["matched_words"] == [4, 5, 6]
+
+
+def test_selection_candidate_search_provenance_is_labeled(tmp_path):
+    words = words_from("today we talk about the best part of the whole show")
+    project = make_project(tmp_path, words=words)
+    candidate = create_speech_candidate(project, VideoReviewConfig(), "the best part")
+    assert candidate["provenance"]["origin"] == "search"
+
+
+def test_selection_candidate_out_of_range_and_no_words_raise(tmp_path):
+    words = words_from("only three words")
+    project = make_project(tmp_path, words=words)
+    with pytest.raises(ValueError):
+        create_selection_candidate(project, VideoReviewConfig(), 10, 12)
+
+    (tmp_path / "sub").mkdir()
+    no_words = make_project(tmp_path / "sub", words=[], segments=[{"start": 0, "end": 2, "text": "hi"}])
+    with pytest.raises(ValueError):
+        create_selection_candidate(no_words, VideoReviewConfig(), 0, 1)
+
+
+def test_cli_speech_clip_words_flag(tmp_path, capsys):
+    words = words_from("today we talk about the best part of the whole show")
+    project = make_project(tmp_path, words=words)
+    assert main(["speech-clip", str(project), "--words", "4:6"]) == 0
+    out = capsys.readouterr().out
+    assert "speech-001" in out
+    clips = read_json(project / "clips.json")
+    assert clips["candidates"][-1]["provenance"]["origin"] == "transcript_selection"
+
+    # exactly one of query / --words is required
+    assert main(["speech-clip", str(project)]) == 1
+    assert main(["speech-clip", str(project), "the best part", "--words", "4:6"]) == 1
+    # malformed range errors cleanly
+    assert main(["speech-clip", str(project), "--words", "46"]) == 1
