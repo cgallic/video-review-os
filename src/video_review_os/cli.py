@@ -12,6 +12,7 @@ from .clip_select import select_project_clips
 from .config import VideoReviewConfig, write_example_config
 from .copy import draft_project_copy
 from .dashboard import build_dashboard
+from .dedupe import DEDUPE_DIMENSIONS, best_quotes, dedupe_library, dedupe_project
 from .diarization import assign_speaker_role, diarize_project, known_speakers, speaker_role_map
 from .export import export_assemblies
 from .ingest import discover_videos, ingest_many, ingest_video
@@ -172,8 +173,28 @@ def main(argv: list[str] | None = None) -> int:
         if args.library_command == "index":
             print(write_library_index(config))
             return 0
-        print("usage: video-review-os library {speech-search,index} ...", file=sys.stderr)
+        if args.library_command == "dedupe":
+            report = dedupe_library(config, by=args.by, apply=not args.dry_run)
+            _print_dedupe_report(report, dry_run=args.dry_run)
+            return 0
+        if args.library_command == "best-quote":
+            try:
+                results = best_quotes(config, args.query, limit=args.limit, by=args.by)
+            except ValueError as error:
+                print(f"library best-quote: {error}", file=sys.stderr)
+                return 1
+            for result in results:
+                print(f"{result['ref']}  {result['text']}")
+            print(f"{len(results)} result(s)")
+            return 0
+        print("usage: video-review-os library {speech-search,index,dedupe,best-quote} ...", file=sys.stderr)
         return 1
+
+    if args.command == "dedupe":
+        project_dir = resolve_project(args.project, config)
+        report = dedupe_project(project_dir, by=args.by, apply=not args.dry_run)
+        _print_dedupe_report(report, dry_run=args.dry_run)
+        return 0
 
     if args.command == "quote":
         if args.quote_command is None:
@@ -547,6 +568,30 @@ def build_parser() -> argparse.ArgumentParser:
 
     library_sub.add_parser("index", help="Write library/index.json: a per-project transcript summary")
 
+    library_dedupe_cmd = library_sub.add_parser(
+        "dedupe", help="Find near-duplicate quotes across every project and mark weaker ones superseded"
+    )
+    library_dedupe_cmd.add_argument("--by", choices=list(DEDUPE_DIMENSIONS), default="both")
+    library_dedupe_cmd.add_argument(
+        "--dry-run", action="store_true", help="Report duplicate groups without changing any quote status"
+    )
+
+    library_best_quote_cmd = library_sub.add_parser(
+        "best-quote", help="Search, dedupe, and rank the strongest source-backed moments for a topic"
+    )
+    library_best_quote_cmd.add_argument("query")
+    library_best_quote_cmd.add_argument("--limit", type=int, default=10, help="Max results, clamped to 1-10")
+    library_best_quote_cmd.add_argument("--by", choices=list(DEDUPE_DIMENSIONS), default="both")
+
+    dedupe_cmd = sub.add_parser(
+        "dedupe", help="Find near-duplicate quotes in one project and mark weaker ones superseded (never deletes)"
+    )
+    dedupe_cmd.add_argument("project")
+    dedupe_cmd.add_argument("--by", choices=list(DEDUPE_DIMENSIONS), default="both")
+    dedupe_cmd.add_argument(
+        "--dry-run", action="store_true", help="Report duplicate groups without changing any quote status"
+    )
+
     quote_parser = sub.add_parser(
         "quote", help="Reusable, source-backed proof assets: hooks, testimonials, objection answers"
     )
@@ -789,6 +834,13 @@ def run_once(
         if post_queue:
             create_assembly_post_queue(project)
     return projects
+
+
+def _print_dedupe_report(report: dict, dry_run: bool) -> None:
+    for group in report["groups"]:
+        print(f"keep={group['keep']}  supersede={','.join(group['superseded'])}")
+    suffix = " (dry run, not applied)" if dry_run else ""
+    print(f"{report['superseded_count']} quote(s) marked superseded{suffix}")
 
 
 def _split_edit_spec(spec: str, flag: str, shape: str) -> tuple[str, str]:
