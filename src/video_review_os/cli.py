@@ -15,6 +15,7 @@ from .dashboard import build_dashboard
 from .diarization import assign_speaker_role, diarize_project, known_speakers, speaker_role_map
 from .export import export_assemblies
 from .ingest import discover_videos, ingest_many, ingest_video
+from .intent import INTENTS, PROFILES, filter_candidates, score_project
 from .library import library_search, write_library_index
 from .posting import create_assembly_post_queue, create_post_queue
 from .quote import QUOTE_STATUSES, add_quote, list_quotes, set_quote_status
@@ -224,6 +225,26 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         print("usage: video-review-os quote {add,status,list} ...", file=sys.stderr)
         return 1
+
+    if args.command == "score":
+        from .utils import read_json as _read_json
+
+        project_dir = resolve_project(args.project, config)
+        try:
+            score_project(project_dir, args.profile)
+        except (ValueError, FileNotFoundError) as error:
+            print(f"score: {error}", file=sys.stderr)
+            return 1
+        doc = _read_json(project_dir / "clips.json")
+        candidates = filter_candidates(doc, intent=args.intent, profile=args.profile, min_score=args.min_score)
+        for candidate in candidates:
+            result = candidate["profile_scores"][args.profile]
+            print(
+                f"{candidate['clip_id']}  intent={candidate['intent']}({candidate['intent_confidence']:.2f})  "
+                f"{args.profile}={result['score']:.1f}  decision={candidate['decision']}"
+            )
+        print(f"{len(candidates)}/{len(doc.get('candidates', []))} candidate(s)")
+        return 0
 
     if args.command == "draft-copy":
         print(draft_project_copy(resolve_project(args.project, config), config))
@@ -566,6 +587,18 @@ def build_parser() -> argparse.ArgumentParser:
     quote_list_cmd.add_argument("project")
     quote_list_cmd.add_argument("--status", default=None, choices=list(QUOTE_STATUSES))
     quote_list_cmd.add_argument("--tag", default=None)
+
+    score = sub.add_parser(
+        "score",
+        help="Classify candidate intent and score against a platform/use-case profile "
+        "(additive; never changes quality gate decisions)",
+    )
+    score.add_argument("project")
+    score.add_argument("--profile", required=True, choices=list(PROFILES))
+    score.add_argument("--intent", default=None, choices=list(INTENTS), help="Only print candidates with this intent")
+    score.add_argument(
+        "--min-score", type=float, default=None, help="Only print candidates scoring at or above this (0-100)"
+    )
 
     draft = sub.add_parser("draft-copy", help="Create draft copy sidecars")
     draft.add_argument("project")
