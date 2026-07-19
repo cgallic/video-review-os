@@ -5,9 +5,10 @@ from typing import Any
 
 from .config import VideoReviewConfig
 from .quality_gate import evaluate_candidate
-from .utils import atomic_write_json, read_json, sha256_text, utc_now_iso
+from .utils import atomic_write_json, compute_transcript_hash, read_json, sha256_text, utc_now_iso
 
-# v2: candidates gained an optional `provenance` object (speech-created clips).
+# v2: candidates gained an optional `provenance` object (speech-created clips), and
+# (additive, no version bump) an optional `transcript_sha256` lineage ref (issue #11).
 CLIPS_SCHEMA_VERSION = "video_review_os.clips.v2"
 
 
@@ -40,6 +41,7 @@ def build_candidates(
 ) -> list[dict[str, Any]]:
     words = _normalized_words(transcript.get("words", []))
     media_duration = source.get("media", {}).get("duration_seconds")
+    transcript_sha256 = transcript.get("transcript_sha256") or (compute_transcript_hash(transcript) if transcript else None)
     if words:
         ranges = _ranges_from_words(words, config)
     else:
@@ -53,6 +55,7 @@ def build_candidates(
             "clip_id": f"clip-{idx:03d}",
             "project_id": source["project_id"],
             "source_sha256": source["source"]["sha256"],
+            "transcript_sha256": transcript_sha256,
             "start": round(float(item["start"]), 3),
             "end": round(float(item["end"]), 3),
             "text": text,

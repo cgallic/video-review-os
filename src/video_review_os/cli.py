@@ -18,6 +18,7 @@ from .export import export_assemblies
 from .ingest import discover_videos, ingest_many, ingest_video
 from .intent import INTENTS, PROFILES, filter_candidates, score_project
 from .library import library_search, write_library_index
+from .lineage import check_staleness, describe_ref, list_refs
 from .posting import create_assembly_post_queue, create_post_queue
 from .quote import QUOTE_STATUSES, add_quote, list_quotes, set_quote_status
 from .render import render_assemblies, render_project
@@ -194,6 +195,36 @@ def main(argv: list[str] | None = None) -> int:
         project_dir = resolve_project(args.project, config)
         report = dedupe_project(project_dir, by=args.by, apply=not args.dry_run)
         _print_dedupe_report(report, dry_run=args.dry_run)
+        return 0
+
+    if args.command == "lineage":
+        project_dir = resolve_project(args.project, config)
+        if args.stale:
+            findings = check_staleness(project_dir)
+            for finding in findings:
+                print(f"{finding['ref']}  {finding['reason']}")
+            print(f"{len(findings)} stale finding(s)")
+            return 0
+        if args.ref is None:
+            for ref in list_refs(project_dir):
+                print(ref)
+            return 0
+        try:
+            result = describe_ref(project_dir, args.ref)
+        except ValueError as error:
+            print(f"lineage: {error}", file=sys.stderr)
+            return 1
+        node = result["node"]
+        print(f"{node['ref']}  ({node['kind']})")
+        for key, value in node["meta"].items():
+            if value is not None:
+                print(f"  {key}: {value}")
+        print("ancestors:")
+        for ancestor in result["ancestors"]:
+            print(f"  {ancestor}")
+        print("children:")
+        for child in result["children"]:
+            print(f"  {child}")
         return 0
 
     if args.command == "quote":
@@ -590,6 +621,19 @@ def build_parser() -> argparse.ArgumentParser:
     dedupe_cmd.add_argument("--by", choices=list(DEDUPE_DIMENSIONS), default="both")
     dedupe_cmd.add_argument(
         "--dry-run", action="store_true", help="Report duplicate groups without changing any quote status"
+    )
+
+    lineage_cmd = sub.add_parser(
+        "lineage", help="Show an artifact's ancestry/children, or a staleness report (source_video -> ... -> post_queue_item)"
+    )
+    lineage_cmd.add_argument("project")
+    lineage_cmd.add_argument(
+        "ref", nargs="?", default=None, help="A lineage ref, e.g. candidate:clip-001. Omit to list known refs."
+    )
+    lineage_cmd.add_argument(
+        "--stale",
+        action="store_true",
+        help="Report approvals/quotes whose source lineage no longer matches the current artifacts",
     )
 
     quote_parser = sub.add_parser(

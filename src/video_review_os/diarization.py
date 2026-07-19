@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from .config import DiarizationConfig, VideoReviewConfig
-from .utils import atomic_write_json, read_json, utc_now_iso
+from .utils import atomic_write_json, compute_transcript_hash, read_json, utc_now_iso
 
 SPEAKER_ROLES_SCHEMA_VERSION = "video_review_os.speaker_roles.v1"
 
@@ -137,6 +137,7 @@ def diarize_project(project_dir: Path, config: VideoReviewConfig) -> Path:
     if result.get("errors"):
         diarization_meta["errors"] = result["errors"]
     transcript["diarization"] = diarization_meta
+    transcript["transcript_sha256"] = compute_transcript_hash(transcript)
 
     atomic_write_json(transcript_path, transcript)
     return transcript_path

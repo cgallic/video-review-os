@@ -16,7 +16,7 @@ from .clip_select import CLIPS_SCHEMA_VERSION, _normalized_words
 from .config import VideoReviewConfig
 from .diarization import speaker_role_map
 from .quality_gate import evaluate_candidate
-from .utils import atomic_write_json, read_json, sha256_text, utc_now_iso
+from .utils import atomic_write_json, compute_transcript_hash, read_json, sha256_text, utc_now_iso
 
 SPEECH_HITS_SCHEMA_VERSION = "video_review_os.speech_hits.v1"
 CONTEXT_WORDS = 6
@@ -237,6 +237,8 @@ def _append_speech_candidate(
         "clip_id": _next_speech_clip_id(candidates),
         "project_id": source["project_id"],
         "source_sha256": source["source"]["sha256"],
+        "transcript_sha256": transcript.get("transcript_sha256")
+        or (compute_transcript_hash(transcript) if transcript else None),
         "start": round(start, 3),
         "end": round(end, 3),
         "text": text,

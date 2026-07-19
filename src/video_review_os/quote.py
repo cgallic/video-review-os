@@ -22,7 +22,7 @@ from typing import Any
 
 from .diarization import speaker_role_map
 from .speech import _filter_by_speaker, _usable_words, find_matches
-from .utils import atomic_write_json, read_json, sha256_text, utc_now_iso
+from .utils import atomic_write_json, compute_transcript_hash, read_json, sha256_text, utc_now_iso
 
 QUOTE_LEDGER_SCHEMA_VERSION = "video_review_os.quote_ledger.v1"
 QUOTE_STATUSES = ("candidate", "approved", "used", "rejected", "superseded")
@@ -80,20 +80,31 @@ def add_quote(
     source_sha256 = source["source"]["sha256"]
 
     if query is not None:
-        q_start, q_end, q_text, speaker_id, clip_candidate_id, provenance = _from_query(
-            project_dir, query, hit_index, speaker, speaker_role
-        )
+        origin = _from_query(project_dir, query, hit_index, speaker, speaker_role)
     elif words is not None:
-        q_start, q_end, q_text, speaker_id, clip_candidate_id, provenance = _from_words(project_dir, words)
+        origin = _from_words(project_dir, words)
     elif from_candidate is not None:
-        q_start, q_end, q_text, speaker_id, clip_candidate_id, provenance = _from_candidate(project_dir, from_candidate)
+        origin = _from_candidate(project_dir, from_candidate)
     else:
         if start is None or end is None:
             raise ValueError("A manual range requires both --start and --end.")
         if not text or not text.strip():
             raise ValueError("A manual range requires --text.")
-        q_start, q_end, q_text, speaker_id, clip_candidate_id = float(start), float(end), text.strip(), None, None
-        provenance = {"kind": "manual"}
+        origin = {
+            "start": float(start),
+            "end": float(end),
+            "text": text.strip(),
+            "speaker_id": None,
+            "clip_candidate_id": None,
+            "transcript_sha256": None,
+            "provenance": {"kind": "manual"},
+        }
+
+    q_start, q_end, q_text = origin["start"], origin["end"], origin["text"]
+    speaker_id = origin["speaker_id"]
+    clip_candidate_id = origin["clip_candidate_id"]
+    transcript_sha256 = origin["transcript_sha256"]
+    provenance = origin["provenance"]
 
     if q_end < q_start:
         raise ValueError(f"end ({q_end}) must not be before start ({q_start}).")
@@ -127,6 +138,7 @@ def add_quote(
         "start": round(q_start, 3),
         "end": round(q_end, 3),
         "clip_candidate_id": clip_candidate_id,
+        "transcript_sha256": transcript_sha256,
         "tags": tag_list,
         "status": "candidate",
         "provenance": provenance,
@@ -178,7 +190,7 @@ def _from_query(
     hit_index: int,
     speaker: str | None,
     speaker_role: str | None,
-) -> tuple[float, float, str, str | None, str | None, dict[str, Any]]:
+) -> dict[str, Any]:
     transcript = read_json(project_dir / "transcript.json")
     roles = speaker_role_map(project_dir)
     matches = _filter_by_speaker(find_matches(transcript, query, speaker_roles=roles), speaker, speaker_role)
@@ -193,10 +205,18 @@ def _from_query(
         "hit_id": f"speech-hit-{hit_index + 1:03d}",
         "matched_words": list(match.get("matched_words", [])),
     }
-    return float(match["start"]), float(match["end"]), str(match["text"]), match.get("speaker_id"), None, provenance
+    return {
+        "start": float(match["start"]),
+        "end": float(match["end"]),
+        "text": str(match["text"]),
+        "speaker_id": match.get("speaker_id"),
+        "clip_candidate_id": None,
+        "transcript_sha256": transcript.get("transcript_sha256") or compute_transcript_hash(transcript),
+        "provenance": provenance,
+    }
 
 
-def _from_words(project_dir: Path, words: tuple[int, int]) -> tuple[float, float, str, str | None, str | None, dict[str, Any]]:
+def _from_words(project_dir: Path, words: tuple[int, int]) -> dict[str, Any]:
     transcript = read_json(project_dir / "transcript.json")
     start_word, end_word = sorted(int(value) for value in words)
     usable = _usable_words(transcript.get("words", []))
@@ -210,17 +230,33 @@ def _from_words(project_dir: Path, words: tuple[int, int]) -> tuple[float, float
         )
     text = " ".join(word["word"] for word in run)
     provenance = {"kind": "transcript_selection", "matched_words": [word["index"] for word in run]}
-    return run[0]["start"], run[-1]["end"], text, run[0].get("speaker_id"), None, provenance
+    return {
+        "start": run[0]["start"],
+        "end": run[-1]["end"],
+        "text": text,
+        "speaker_id": run[0].get("speaker_id"),
+        "clip_candidate_id": None,
+        "transcript_sha256": transcript.get("transcript_sha256") or compute_transcript_hash(transcript),
+        "provenance": provenance,
+    }
 
 
-def _from_candidate(project_dir: Path, clip_id: str) -> tuple[float, float, str, str | None, str | None, dict[str, Any]]:
+def _from_candidate(project_dir: Path, clip_id: str) -> dict[str, Any]:
     clips = read_json(project_dir / "clips.json")
     candidate = next((item for item in clips.get("candidates", []) if item.get("clip_id") == clip_id), None)
     if candidate is None:
         raise ValueError(f"Clip candidate not found: {clip_id}")
     speaker_id = (candidate.get("provenance") or {}).get("speaker_id")
     provenance = {"kind": "candidate", "clip_id": clip_id, "decision": candidate.get("decision")}
-    return float(candidate["start"]), float(candidate["end"]), str(candidate["text"]), speaker_id, clip_id, provenance
+    return {
+        "start": float(candidate["start"]),
+        "end": float(candidate["end"]),
+        "text": str(candidate["text"]),
+        "speaker_id": speaker_id,
+        "clip_candidate_id": clip_id,
+        "transcript_sha256": candidate.get("transcript_sha256"),
+        "provenance": provenance,
+    }
 
 
 # ---------------------------------------------------------------------------
