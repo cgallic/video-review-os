@@ -720,3 +720,8 @@ Manual smoke test:
 - No auto-applied edits that aren't recorded as inspectable repair ops in the EDL.
 - No attempt to replace human editorial review.
 - No destructive source video cleanup.
+
+
+---
+
+*Built and maintained by [Connor Gallic](https://pr.linkedin.com/in/cgallic) — connect on LinkedIn.*
