@@ -41,6 +41,8 @@ Video Review OS is for the first-pass review work that happens before a clip bec
 - Classify candidate/quote intent and score them against platform profiles (TikTok, testimonial, ad hook, case study) as an additive layer on top of the quality gate.
 - Dedupe near-identical or overlapping quotes — within a project or across the whole library — and surface the best version of a topic.
 - Track lineage from source video through transcript, quote, candidate, storyboard, assembly, render, and post queue, and detect when an upstream change leaves an approval or quote stale.
+- Bind a full-episode podcast review to its native Case Engine task, Slack thread, Descript project, Drive export, and exact video hash before QA begins.
+- Run an evidence-required full-episode podcast gate covering audio, sync, color, skin retouch, framing, natural eye contact, multicam cadence, branding, dialogue edits, and chapters.
 - Export evidence-backed quote banks, hooks, ad briefs, and Brain/Kai handoff bundles as local files. Nothing here publishes.
 
 ## What You Get From One Run
@@ -79,6 +81,44 @@ Video Review OS is for the first-pass review work that happens before a clip bec
 | `dashboard/index.html` | Static mobile-friendly dashboard for human review. |
 | `approvals.json` | Local approval state tied to the exact source clip and time range. |
 | `post_queue.json` | Manual post queue for approved rendered clips. Auto-publishing remains disabled. |
+| `review_context.json` | Case Engine task/plan/client, episode, Slack, Descript, Drive, editor/reviewer, and exact final-export hash. |
+| `episode_qa.json` | Evidence-backed full-episode podcast QA checklist and decision. |
+| `case_engine_review_packet.json` | Approved, hash-bound result packet for a separate Case Engine write/read-back adapter; it never closes a task itself. |
+
+## Case Engine Full-Episode Review
+
+The ordinary `ingest` command remains the local short-clip workflow. Case Engine podcast reviews must enter through `ingest-review` so a loose Slack handoff cannot become untraceable work:
+
+```powershell
+video-review-os ingest-review .\final-episode.mp4 `
+  --task-id <campaign-task-uuid> `
+  --plan-id <campaign-plan-uuid> `
+  --client-id <client-uuid> `
+  --client-name "Client Name" `
+  --episode-number 5 `
+  --episode-title "Episode 5" `
+  --slack-thread-url "https://workspace.slack.com/archives/..." `
+  --descript-url "https://web.descript.com/..." `
+  --drive-url "https://drive.google.com/..." `
+  --editor "Editor Name" `
+  --reviewer "Reviewer Name"
+```
+
+Record each check with evidence:
+
+```powershell
+video-review-os episode-qa-check <project> speaker_leveling pass `
+  --reviewer "Reviewer Name" `
+  --evidence "timestamp:00:00-31:42; scene-by-scene loudness reviewed"
+```
+
+`finalize-episode-qa` fails while a check is pending or failed, when pass/fail evidence is missing, or when the source video hash/task binding changed:
+
+```powershell
+video-review-os finalize-episode-qa <project> --reviewer "Reviewer Name"
+```
+
+See [Case Engine full-episode QA](docs/case-engine-full-episode-qa.md) for the operating contract. Finalization writes a packet; it does not publish or close the native task.
 
 ## Pipeline
 

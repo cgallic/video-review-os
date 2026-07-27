@@ -8,6 +8,7 @@ from pathlib import Path
 from .approval import approve_assembly, approve_clip
 from .assembly import build_assemblies
 from .captions import build_assembly_captions, write_project_captions
+from .case_engine_review import finalize_episode_qa, ingest_case_engine_review, record_episode_check
 from .clip_select import select_project_clips
 from .config import VideoReviewConfig, write_example_config
 from .content_export import EXPORT_FORMATS, export_ad_brief, export_brain, export_hooks, export_kai_brief, export_quotes
@@ -55,6 +56,56 @@ def main(argv: list[str] | None = None) -> int:
         projects = ingest_many(paths, config)
         for project in projects:
             print(project)
+        return 0
+
+    if args.command == "ingest-review":
+        try:
+            project = ingest_case_engine_review(
+                Path(args.video),
+                config,
+                task_id=args.task_id,
+                plan_id=args.plan_id,
+                client_id=args.client_id,
+                client_name=args.client_name,
+                episode_number=args.episode_number,
+                episode_title=args.episode_title,
+                slack_thread_url=args.slack_thread_url,
+                descript_url=args.descript_url,
+                drive_url=args.drive_url,
+                editor=args.editor,
+                reviewer=args.reviewer,
+            )
+        except (ValueError, FileNotFoundError) as error:
+            print(f"ingest-review: {error}", file=sys.stderr)
+            return 1
+        print(project)
+        print(project / "review_context.json")
+        print(project / "episode_qa.json")
+        return 0
+
+    if args.command == "episode-qa-check":
+        try:
+            out = record_episode_check(
+                resolve_project(args.project, config),
+                args.check_id,
+                args.status,
+                args.reviewer,
+                args.evidence,
+                args.notes,
+            )
+        except (ValueError, FileNotFoundError) as error:
+            print(f"episode-qa-check: {error}", file=sys.stderr)
+            return 1
+        print(out)
+        return 0
+
+    if args.command == "finalize-episode-qa":
+        try:
+            out = finalize_episode_qa(resolve_project(args.project, config), args.reviewer)
+        except (ValueError, FileNotFoundError) as error:
+            print(f"finalize-episode-qa: {error}", file=sys.stderr)
+            return 1
+        print(out)
         return 0
 
     if args.command == "transcribe":
@@ -551,6 +602,46 @@ def build_parser() -> argparse.ArgumentParser:
 
     ingest = sub.add_parser("ingest", help="Create project folders for source videos")
     ingest.add_argument("paths", nargs="+")
+
+    ingest_review = sub.add_parser(
+        "ingest-review",
+        help="Ingest a final episode with required Case Engine task, Slack, Descript, and Drive lineage",
+    )
+    ingest_review.add_argument("video", help="Local final-export video file")
+    ingest_review.add_argument("--task-id", required=True, help="Native Case Engine campaign_task UUID")
+    ingest_review.add_argument("--plan-id", required=True, help="Native Case Engine campaign_plan UUID")
+    ingest_review.add_argument("--client-id", required=True, help="Case Engine client UUID")
+    ingest_review.add_argument("--client-name", required=True)
+    ingest_review.add_argument("--episode-number", type=int, required=True)
+    ingest_review.add_argument("--episode-title", required=True)
+    ingest_review.add_argument("--slack-thread-url", required=True)
+    ingest_review.add_argument("--descript-url", required=True)
+    ingest_review.add_argument("--drive-url", required=True)
+    ingest_review.add_argument("--editor", required=True)
+    ingest_review.add_argument("--reviewer", required=True)
+
+    episode_check = sub.add_parser(
+        "episode-qa-check",
+        help="Record one evidence-backed full-episode QA result",
+    )
+    episode_check.add_argument("project")
+    episode_check.add_argument("check_id")
+    episode_check.add_argument("status", choices=["pass", "fail"])
+    episode_check.add_argument("--reviewer", required=True)
+    episode_check.add_argument(
+        "--evidence",
+        action="append",
+        default=[],
+        help="Repeatable timestamp, frame, report path, or review URL",
+    )
+    episode_check.add_argument("--notes", default="")
+
+    finalize_episode = sub.add_parser(
+        "finalize-episode-qa",
+        help="Approve only when every task-bound full-episode check has evidence and passes",
+    )
+    finalize_episode.add_argument("project")
+    finalize_episode.add_argument("--reviewer", required=True)
 
     transcribe = sub.add_parser("transcribe", help="Create transcript.json for a project")
     transcribe.add_argument("project")
