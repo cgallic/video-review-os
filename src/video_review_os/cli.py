@@ -21,12 +21,15 @@ from .intent import INTENTS, PROFILES, filter_candidates, score_project
 from .library import library_search, write_library_index
 from .lineage import check_staleness, describe_ref, list_refs
 from .posting import create_assembly_post_queue, create_post_queue
+from .production_analysis import analyze_production
+from .production_review import finalize_review, initialize_review, parse_external_refs, record_review_check
 from .quote import QUOTE_STATUSES, add_quote, list_quotes, set_quote_status
 from .render import render_assemblies, render_project
 from .scenes import extract_project_scenes
 from .silence import detect_silence
 from .speech import create_selection_candidate, create_speech_candidate, search_transcript, write_speech_hits
 from .storyboard import propose_storyboard
+from .source_ingest import PROVIDERS, ingest_source
 from .tagging import tag_project
 from .transcribe import transcribe_project
 from .visuals import make_project_visuals
@@ -55,6 +58,112 @@ def main(argv: list[str] | None = None) -> int:
         projects = ingest_many(paths, config)
         for project in projects:
             print(project)
+        return 0
+
+    if args.command == "ingest-source":
+        try:
+            project = ingest_source(
+                args.source,
+                config,
+                provider=args.provider,
+                name=args.name,
+                editable_source_url=args.editable_source_url,
+                descript_resolution=args.descript_resolution,
+                poll_interval=args.poll_interval,
+                timeout_seconds=args.timeout,
+            )
+        except (ValueError, RuntimeError, TimeoutError, FileNotFoundError) as error:
+            print(f"ingest-source: {error}", file=sys.stderr)
+            return 1
+        print(project)
+        print(project / "ingestion.json")
+        return 0
+
+    if args.command == "production-review":
+        try:
+            project = ingest_source(
+                args.source,
+                config,
+                provider=args.provider,
+                name=args.name,
+                editable_source_url=args.editable_source_url,
+                descript_resolution=args.descript_resolution,
+                poll_interval=args.poll_interval,
+                timeout_seconds=args.timeout,
+            )
+            initialize_review(
+                project,
+                profile_path=Path(args.profile) if args.profile else None,
+                external_refs=parse_external_refs(args.external_ref),
+                editor=args.editor,
+                reviewer=args.reviewer,
+            )
+            analyze_production(project, config, frame_count=args.frame_count)
+        except (ValueError, RuntimeError, TimeoutError, FileNotFoundError) as error:
+            print(f"production-review: {error}", file=sys.stderr)
+            return 1
+        print(project)
+        print(project / "ingestion.json")
+        print(project / "production_analysis.json")
+        print(project / "production_review.json")
+        return 0
+
+    if args.command == "review-analyze":
+        try:
+            out = analyze_production(
+                resolve_project(args.project, config),
+                config,
+                frame_count=args.frame_count,
+            )
+        except (ValueError, RuntimeError, FileNotFoundError) as error:
+            print(f"review-analyze: {error}", file=sys.stderr)
+            return 1
+        print(out)
+        return 0
+
+    if args.command == "review-init":
+        try:
+            refs = parse_external_refs(args.external_ref)
+            out = initialize_review(
+                resolve_project(args.project, config),
+                profile_path=Path(args.profile) if args.profile else None,
+                external_refs=refs,
+                editor=args.editor,
+                reviewer=args.reviewer,
+            )
+        except (ValueError, FileNotFoundError) as error:
+            print(f"review-init: {error}", file=sys.stderr)
+            return 1
+        print(out)
+        return 0
+
+    if args.command == "review-check":
+        try:
+            out = record_review_check(
+                resolve_project(args.project, config),
+                args.check_id,
+                args.status,
+                args.reviewer,
+                args.evidence,
+                args.notes,
+            )
+        except (ValueError, FileNotFoundError) as error:
+            print(f"review-check: {error}", file=sys.stderr)
+            return 1
+        print(out)
+        return 0
+
+    if args.command == "review-finalize":
+        try:
+            out = finalize_review(
+                resolve_project(args.project, config),
+                args.reviewer,
+                profile_path=Path(args.profile) if args.profile else None,
+            )
+        except (ValueError, FileNotFoundError) as error:
+            print(f"review-finalize: {error}", file=sys.stderr)
+            return 1
+        print(out)
         return 0
 
     if args.command == "transcribe":
@@ -551,6 +660,77 @@ def build_parser() -> argparse.ArgumentParser:
 
     ingest = sub.add_parser("ingest", help="Create project folders for source videos")
     ingest.add_argument("paths", nargs="+")
+
+    ingest_source_parser = sub.add_parser(
+        "ingest-source",
+        help="Ingest local, HTTP, Google Drive, or Descript media into the same normalized project format",
+    )
+    ingest_source_parser.add_argument("source")
+    ingest_source_parser.add_argument("--provider", choices=list(PROVIDERS), default="auto")
+    ingest_source_parser.add_argument("--name", default=None, help="Filename to use for a downloaded source")
+    ingest_source_parser.add_argument(
+        "--editable-source-url",
+        default=None,
+        help="Optional editor/project URL retained as provenance for a local or remote export",
+    )
+    ingest_source_parser.add_argument(
+        "--descript-resolution",
+        choices=["480p", "720p", "1080p", "1440p", "4K"],
+        default="1080p",
+    )
+    ingest_source_parser.add_argument("--poll-interval", type=float, default=2.0)
+    ingest_source_parser.add_argument("--timeout", type=float, default=900.0)
+
+    production_review = sub.add_parser(
+        "production-review",
+        help="Ingest a source, run technical analysis, and initialize the human production-review gate",
+    )
+    production_review.add_argument("source")
+    production_review.add_argument("--provider", choices=list(PROVIDERS), default="auto")
+    production_review.add_argument("--name", default=None)
+    production_review.add_argument("--editable-source-url", default=None)
+    production_review.add_argument(
+        "--descript-resolution",
+        choices=["480p", "720p", "1080p", "1440p", "4K"],
+        default="1080p",
+    )
+    production_review.add_argument("--poll-interval", type=float, default=2.0)
+    production_review.add_argument("--timeout", type=float, default=900.0)
+    production_review.add_argument("--profile", default=None)
+    production_review.add_argument("--external-ref", action="append", default=[], metavar="KEY=VALUE")
+    production_review.add_argument("--editor", default=None)
+    production_review.add_argument("--reviewer", default=None)
+    production_review.add_argument("--frame-count", type=int, default=12)
+
+    review_init = sub.add_parser("review-init", help="Initialize an evidence-backed production review")
+    review_init.add_argument("project")
+    review_init.add_argument("--profile", default=None, help="Optional review_profile.v1 JSON")
+    review_init.add_argument("--external-ref", action="append", default=[], metavar="KEY=VALUE")
+    review_init.add_argument("--editor", default=None)
+    review_init.add_argument("--reviewer", default=None)
+
+    review_analyze = sub.add_parser(
+        "review-analyze",
+        help="Run technical analysis and prepare timestamped/frame evidence for a production review",
+    )
+    review_analyze.add_argument("project")
+    review_analyze.add_argument("--frame-count", type=int, default=12)
+
+    review_check = sub.add_parser("review-check", help="Record one evidence-backed production review result")
+    review_check.add_argument("project")
+    review_check.add_argument("check_id")
+    review_check.add_argument("status", choices=["pass", "fail"])
+    review_check.add_argument("--reviewer", required=True)
+    review_check.add_argument("--evidence", action="append", default=[], required=True)
+    review_check.add_argument("--notes", default="")
+
+    review_finalize = sub.add_parser(
+        "review-finalize",
+        help="Approve a production review only when every configured check passes",
+    )
+    review_finalize.add_argument("project")
+    review_finalize.add_argument("--reviewer", required=True)
+    review_finalize.add_argument("--profile", default=None)
 
     transcribe = sub.add_parser("transcribe", help="Create transcript.json for a project")
     transcribe.add_argument("project")

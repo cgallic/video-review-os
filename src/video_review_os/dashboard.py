@@ -112,6 +112,12 @@ def _project_summary(project_dir: Path) -> dict[str, Any]:
     visuals = _read_optional(project_dir / "visuals.json", {"visuals": []})
     renders = _read_optional(project_dir / "renders.json", {"renders": []})
     post_queue = _read_optional(project_dir / "post_queue.json", {"items": []})
+    ingestion = _read_optional(project_dir / "ingestion.json", {})
+    production_analysis = _analysis_with_http(
+        _read_optional(project_dir / "production_analysis.json", {}),
+        project_dir,
+    )
+    production_review = _read_optional(project_dir / "production_review.json", {})
     tags_artifact = _read_optional(project_dir / "tags.json", {"tags": {}})
     assemblies_artifact = _read_optional(project_dir / "assemblies.json", {"assemblies": []})
     assembly_renders = _read_optional(project_dir / "assembly_renders.json", {"renders": []})
@@ -181,6 +187,9 @@ def _project_summary(project_dir: Path) -> dict[str, Any]:
         "project_dir": str(project_dir),
         "tags": tags_artifact.get("tags", {}),
         "transcript": _transcript_summary(project_dir),
+        "ingestion": ingestion,
+        "production_analysis": production_analysis,
+        "production_review": production_review,
         "candidates": candidates,
         "assemblies": assemblies,
         # Drop trail from assemble time: storyboard entries that lost members (reject or
@@ -191,6 +200,24 @@ def _project_summary(project_dir: Path) -> dict[str, Any]:
 
 def _read_optional(path: Path, fallback: dict[str, Any]) -> dict[str, Any]:
     return read_json(path) if path.exists() else fallback
+
+
+def _analysis_with_http(analysis: dict[str, Any], project_dir: Path) -> dict[str, Any]:
+    copy = dict(analysis)
+    findings = []
+    for finding in analysis.get("findings", []):
+        finding_copy = dict(finding)
+        evidence = []
+        for record in finding.get("evidence", []):
+            record_copy = dict(record)
+            http_path = _http_media_path(record.get("path"), project_dir)
+            if http_path:
+                record_copy["http_path"] = http_path
+            evidence.append(record_copy)
+        finding_copy["evidence"] = evidence
+        findings.append(finding_copy)
+    copy["findings"] = findings
+    return copy
 
 
 def _scene_with_uris(scene: dict[str, Any], project_dir: Path) -> dict[str, Any]:
@@ -476,6 +503,25 @@ document.addEventListener('click', event => {{
     case 'render':
       act(button, '/api/render', {{ project }});
       break;
+    case 'review-pass':
+    case 'review-fail': {{
+      const evidence = prompt('Evidence reference (timestamp, frame, report section, or review URL):');
+      if (!evidence || !evidence.trim()) break;
+      const notes = prompt('Notes (optional):') || '';
+      act(button, '/api/review-check', {{
+        project,
+        check_id: d.check,
+        status: d.action === 'review-pass' ? 'pass' : 'fail',
+        evidence: [evidence.trim()],
+        notes,
+        reviewer: 'dashboard',
+      }});
+      break;
+    }}
+    case 'review-finalize':
+      if (confirm('Finalize this production review? Every configured check must pass.'))
+        act(button, '/api/review-finalize', {{ project, reviewer: 'dashboard' }});
+      break;
     case 'create-speech-clip': {{
       const sel = selections[project];
       if (!sel || sel.start === null) {{ alert('Click a start word and an end word first.'); break; }}
@@ -564,6 +610,7 @@ root.innerHTML = watcherHtml + data.projects.map(project => {{
   return `
   <section>
     <h2>${{escapeHtml(project.filename)}} <span class="pill">${{project.candidates.length}} candidates</span> <span class="pill">${{assemblies.length}} assemblies</span></h2>
+    ${{renderProductionReview(project)}}
     ${{renderTags(project.tags)}}
     ${{renderTranscript(project)}}
     ${{renderAssemblyDrops(project.assembly_drops)}}
@@ -574,6 +621,49 @@ root.innerHTML = watcherHtml + data.projects.map(project => {{
   </section>
   `;
 }}).join('');
+
+function renderProductionReview(project) {{
+  const analysis = project.production_analysis || {{}};
+  const review = project.production_review || {{}};
+  if (!analysis.schema_version && !review.schema_version) return '';
+  const findings = analysis.findings || [];
+  const checks = review.checks || [];
+  const findingHtml = findings.map(f => {{
+    const frames = (f.evidence || []).filter(e => e.http_path).map(e =>
+      `<figure style="margin:6px 0"><img src="${{escapeHtml(e.http_path)}}" style="max-width:220px;border-radius:6px"><figcaption>${{escapeHtml(e.timestamp)}}s</figcaption></figure>`
+    ).join('');
+    const timestamps = (f.evidence || []).filter(e => e.start !== undefined || e.timestamp !== undefined)
+      .map(e => e.timestamp !== undefined ? `${{e.timestamp}}s` : `${{e.start}}-${{e.end}}s`).join(', ');
+    return `<article class="clip">
+      <div class="row"><strong>${{escapeHtml(f.check_id)}}</strong><span class="pill">${{escapeHtml(f.status)}}</span><span class="pill">${{escapeHtml(f.severity)}}</span></div>
+      <p>${{escapeHtml(f.summary)}}</p>
+      ${{timestamps ? `<p class="meta">${{escapeHtml(timestamps)}}</p>` : ''}}
+      <div class="row">${{frames}}</div>
+    </article>`;
+  }}).join('');
+  const checkHtml = checks.map(c =>
+    `<div class="queue-row status-${{c.status === 'pass' ? 'done' : c.status === 'fail' ? 'error' : 'queued'}}">
+      <span class="filename">${{escapeHtml(c.label)}}</span>
+      <span class="pill">${{escapeHtml(c.mode)}}</span>
+      <span class="pill">${{escapeHtml(c.status)}}</span>
+      <button class="btn btn-approve editor" data-action="review-pass" data-project="${{escapeHtml(project.project_id)}}" data-check="${{escapeHtml(c.id)}}">Pass</button>
+      <button class="btn btn-danger editor" data-action="review-fail" data-project="${{escapeHtml(project.project_id)}}" data-check="${{escapeHtml(c.id)}}">Needs changes</button>
+    </div>`
+  ).join('');
+  return `
+    <h3>Production review</h3>
+    <div class="queue-panel">
+      <div class="row">
+        <span class="pill">analysis: ${{escapeHtml(analysis.status || 'not run')}}</span>
+        <span class="pill">decision: ${{escapeHtml(review.decision || 'not initialized')}}</span>
+        ${{project.ingestion && project.ingestion.provider ? `<span class="pill">source: ${{escapeHtml(project.ingestion.provider)}}</span>` : ''}}
+      </div>
+      ${{checkHtml ? `<div class="queue-grid" style="margin-top:10px">${{checkHtml}}</div>` : ''}}
+      ${{review.schema_version ? `<button class="btn btn-primary editor" style="margin-top:10px" data-action="review-finalize" data-project="${{escapeHtml(project.project_id)}}">Finalize review</button>` : ''}}
+    </div>
+    ${{findingHtml}}
+  `;
+}}
 
 function renderTranscript(project) {{
   const transcript = project.transcript;
