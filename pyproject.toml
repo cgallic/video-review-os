@@ -4,13 +4,13 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "video-review-os"
-version = "0.4.0"
-description = "Local-first video clipping pipeline that auto-assembles repaired multi-range edit drafts (storyboard, repair ops, single-pass render) with captions, scene frames, visual drafts, post queues, human approval, cross-project speech search, a quote ledger, intent/platform scoring, dedupe, lineage tracking, and evidence-backed content exports."
+version = "0.5.0"
+description = "Local-first video clipping pipeline that auto-assembles repaired multi-range edit drafts (storyboard, repair ops, single-pass render) with captions, scene frames, visual perception and subject-aware vertical reframing, visual drafts, post queues, human approval, cross-project speech search, a quote ledger, intent/platform scoring, dedupe, lineage tracking, and evidence-backed content exports. Every AI stage is a pluggable provider, and the whole pipeline installs into any agent harness as skills plus an MCP server."
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }
 authors = [{ name = "Video Review OS contributors" }]
-keywords = ["video", "ffmpeg", "transcription", "whisper", "captions", "creator-tools", "review-workflow"]
+keywords = ["video", "ffmpeg", "transcription", "whisper", "captions", "creator-tools", "review-workflow", "reframe", "visual-perception", "mcp", "agent-skills", "plugins"]
 classifiers = [
   "Development Status :: 3 - Alpha",
   "Environment :: Console",

@@ -337,6 +337,7 @@ def serve_dashboard(
     visuals: bool = True,
     assemble: bool = True,
     post_queue: bool = False,
+    perception: bool = True,
 ) -> None:
     """
     Start the file-drop watcher (background thread) and serve the dashboard —
@@ -363,6 +364,7 @@ def serve_dashboard(
                 burn_captions=burn_captions,
                 scenes=scenes,
                 visuals=visuals,
+                perception=perception,
                 assemble=assemble,
                 post_queue=post_queue,
                 _stop_event=stop_event,

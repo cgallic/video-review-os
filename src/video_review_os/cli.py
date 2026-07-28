@@ -5,6 +5,7 @@ import sys
 import time
 from pathlib import Path
 
+from . import providers
 from .approval import approve_assembly, approve_clip
 from .assembly import build_assemblies
 from .captions import build_assembly_captions, write_project_captions
@@ -20,6 +21,7 @@ from .ingest import discover_videos, ingest_many, ingest_video
 from .intent import INTENTS, PROFILES, filter_candidates, score_project
 from .library import library_search, write_library_index
 from .lineage import check_staleness, describe_ref, list_refs
+from .perception import perceive_project
 from .posting import create_assembly_post_queue, create_post_queue
 from .quote import QUOTE_STATUSES, add_quote, list_quotes, set_quote_status
 from .render import render_assemblies, render_project
@@ -42,6 +44,16 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     config = VideoReviewConfig.from_file(Path(args.config) if args.config else None)
+    # Builtin providers first, then any plugin modules/entry points this config asks for,
+    # so `[perception] provider = "my-plugin"` resolves before any stage runs.
+    providers.bootstrap(config)
+
+    if args.command == "providers":
+        return _print_providers(config, as_json=args.json)
+
+    if args.command == "perceive":
+        print(perceive_project(resolve_project(args.project, config), config, dry_run=args.dry_run))
+        return 0
 
     if args.command == "scan":
         videos = discover_videos(config.paths.watch_dir)
@@ -494,6 +506,7 @@ def main(argv: list[str] | None = None) -> int:
             visuals=not args.no_visuals,
             assemble=not args.no_assemble,
             post_queue=args.post_queue,
+            perception=not args.no_perception,
         )
         json_path, html_path = build_dashboard(config, projects)
         for project in projects:
@@ -512,6 +525,7 @@ def main(argv: list[str] | None = None) -> int:
             visuals=not args.no_visuals,
             assemble=not args.no_assemble,
             post_queue=args.post_queue,
+            perception=not args.no_perception,
         )
         return 0
 
@@ -529,6 +543,7 @@ def main(argv: list[str] | None = None) -> int:
             visuals=not args.no_visuals,
             assemble=not args.no_assemble,
             post_queue=args.post_queue,
+            perception=not args.no_perception,
         )
         return 0
 
@@ -721,6 +736,20 @@ def build_parser() -> argparse.ArgumentParser:
     captions = sub.add_parser("captions", help="Write SRT/VTT caption sidecars for visible candidates")
     captions.add_argument("project")
 
+    providers_cmd = sub.add_parser(
+        "providers", help="List every capability and the providers currently selectable for it"
+    )
+    providers_cmd.add_argument("--json", action="store_true", help="Print the raw catalogue")
+
+    perceive = sub.add_parser(
+        "perceive",
+        help="Write perception.json: per-clip visual attributes and a subject-aware reframe window",
+    )
+    perceive.add_argument("project")
+    perceive.add_argument(
+        "--dry-run", action="store_true", help="Plan without decoding frames or calling a provider"
+    )
+
     scenes = sub.add_parser("scenes", help="Extract representative frame images for clip review")
     scenes.add_argument("project")
     scenes.add_argument("--dry-run", action="store_true", help="Plan frame timestamps without calling ffmpeg")
@@ -861,6 +890,7 @@ def build_parser() -> argparse.ArgumentParser:
     run_once_cmd.add_argument("--render", action="store_true", help="Render the auto-generated assembly drafts")
     run_once_cmd.add_argument("--burn-captions", action="store_true", help="Burn captions onto rendered assemblies")
     run_once_cmd.add_argument("--no-scenes", action="store_true", help="Skip representative frame extraction")
+    run_once_cmd.add_argument("--no-perception", action="store_true", help="Skip visual perception analysis")
     run_once_cmd.add_argument("--no-visuals", action="store_true", help="Skip thumbnail and scene-card draft generation")
     run_once_cmd.add_argument("--no-assemble", action="store_true", help="Skip storyboard and assembly generation")
     run_once_cmd.add_argument("--post-queue", action="store_true", help="Write a manual assembly post queue artifact")
@@ -873,6 +903,7 @@ def build_parser() -> argparse.ArgumentParser:
     watch.add_argument("--render", action="store_true", help="Render the auto-generated assembly drafts")
     watch.add_argument("--burn-captions", action="store_true", help="Burn captions onto rendered assemblies")
     watch.add_argument("--no-scenes", action="store_true", help="Skip representative frame extraction")
+    watch.add_argument("--no-perception", action="store_true", help="Skip visual perception analysis")
     watch.add_argument("--no-visuals", action="store_true", help="Skip thumbnail and scene-card draft generation")
     watch.add_argument("--no-assemble", action="store_true", help="Skip storyboard and assembly generation")
     watch.add_argument("--post-queue", action="store_true", help="Write a manual assembly post queue artifact")
@@ -889,6 +920,7 @@ def build_parser() -> argparse.ArgumentParser:
     serve.add_argument("--render", action="store_true", help="Render assembly drafts for new videos")
     serve.add_argument("--burn-captions", action="store_true", help="Burn captions onto rendered assemblies")
     serve.add_argument("--no-scenes", action="store_true", help="Skip frame extraction")
+    serve.add_argument("--no-perception", action="store_true", help="Skip visual perception analysis")
     serve.add_argument("--no-visuals", action="store_true", help="Skip thumbnail and scene-card generation")
     serve.add_argument("--no-assemble", action="store_true", help="Skip storyboard and assembly generation")
     serve.add_argument("--post-queue", action="store_true", help="Write a manual assembly post queue artifact")
@@ -905,17 +937,22 @@ def run_once(
     visuals: bool = True,
     assemble: bool = True,
     post_queue: bool = False,
+    perception: bool = True,
 ) -> list[Path]:
     videos = discover_videos(config.paths.watch_dir)
     projects = [ingest_video(video, config) for video in videos]
     for project in projects:
         transcribe_project(project, config)
         select_project_clips(project, config)
+        # Scenes before perception (a vision provider reads those stills), and both
+        # before tagging so tags.json carries the visual attributes in one pass.
+        if scenes:
+            extract_project_scenes(project, config)
+        if perception:
+            perceive_project(project, config)
         tag_project(project, config)
         draft_project_copy(project, config)
         write_project_captions(project, config)
-        if scenes:
-            extract_project_scenes(project, config)
         if visuals:
             make_project_visuals(project, config)
         if assemble:
@@ -928,6 +965,41 @@ def run_once(
         if post_queue:
             create_assembly_post_queue(project)
     return projects
+
+
+def _print_providers(config: VideoReviewConfig, *, as_json: bool = False) -> int:
+    """Show what is selectable, where it came from, and which one this config picks."""
+    catalogue = providers.catalogue()
+    if as_json:
+        import json
+
+        print(json.dumps(catalogue, indent=2, sort_keys=True))
+        return 0
+
+    selected = {
+        "transcription": config.transcription.provider,
+        "diarization": config.diarization.provider,
+        "copy": config.copy.provider,
+        "tagging": config.tagging.provider,
+        "storyboard": config.storyboard.provider,
+        "perception": config.perception.provider,
+    }
+    for kind, detail in sorted(catalogue["kinds"].items()):
+        active = providers.resolved_name(kind, None, name=selected.get(kind, ""))
+        print(f"{kind}  (active: {active})")
+        for spec in detail["providers"]:
+            if not spec["name"]:
+                continue  # blank-string aliases are plumbing, not a menu entry
+            marker = "*" if spec["name"] == active else " "
+            requires = f"  [needs {', '.join(spec['requires'])}]" if spec["requires"] else ""
+            origin = "" if spec["source"] == "builtin" else f"  ({spec['source']})"
+            print(f"  {marker} {spec['name']:<20} {spec['summary']}{requires}{origin}")
+        print()
+    for error in catalogue["load_errors"]:
+        print(f"plugin error: {error}")
+    print(f"Add your own: register via the '{catalogue['entry_point_group']}' entry point")
+    print("or list an import path under [plugins] modules in config.toml.")
+    return 0
 
 
 def _print_dedupe_report(report: dict, dry_run: bool) -> None:

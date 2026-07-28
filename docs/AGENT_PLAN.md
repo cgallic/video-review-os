@@ -62,7 +62,7 @@ destination routing (post/ads/remake/archive) — authoritative spec in
 | **D5** | `tiers.py` + destination routing spec | **RESOLVED: spec dictated (Connor delegated: "best practices, one that makes sense").** Authoritative spec now lives at **`docs/SPEC-tiers-routing.md`** — treatment-tier ladder (`t0_raw`→`t3_produced`, bucket-driven defaults, per-variant signatures) + destination routing (`post`/`ads`/`remake`/`archive`, deterministic rules R0–R4, one-way provider safety, remake re-shoot scripts). Phase 6b builds against it. |
 | **D6** | LLM tagging provider shape | **RESOLVED: open-model standards.** Primary provider speaks the **OpenAI-compatible chat-completions API** (base_url + key + model from config/env) so it works with local models (Ollama/vLLM/LM Studio), OpenRouter, or any hosted vendor. Must be **vision-capable** (frames in, per D6a below). Keep the existing generic-http contract; Anthropic-native optional. |
 | **D6a** | Tag taxonomy depth | **RESOLVED: richer than words.** Tags must include **visual/scene attributes** — scene type, shot type, setting/area, etc. — derived from the already-extracted `scenes/` frames, not just transcript text. Full taxonomy in Phase 5. |
-| **D7** | Generation automation | **RESOLVED: add generation APIs.** Build API adapters for b-roll generation (Gemini/Omni/Veo-class endpoints) instead of relying on the manual browser round-trip; the `from-omni/` drop-folder stays as the manual fallback path. Phase 3. |
+| **D7** | Generation automation | **RESOLVED, then AMENDED (Connor, 2026-07-28): no vendor may be named.** Naming a specific generation API here was the mistake — it is a provider like every other stage. Build the adapter against the registry in `providers.py` (kind `generation`), selected by a config string, with the `from-omni/` drop-folder as the deterministic fallback. Which endpoint anyone points it at is their config, not our code. Phase 3. |
 | **D8** | Timeline model | **RESOLVED (new): full multi-lane timeline.** "All lanes real video editors use" — not a single overlay list. See Phase 2 for the lane set. |
 | **D9** | Platform push / uploading | **OUT OF SCOPE (Connor, final): "we are just focused on the video editing part. uploading and tiktok trending sounds we don't need."** No publish adapters, no platform APIs, no trending-audio handling, no brand→account mapping. The pipeline ends where it always has: approved local renders + manual queue files. Do not build any of it. |
 
@@ -78,7 +78,7 @@ destination routing (post/ads/remake/archive) — authoritative spec in
 | **V6** | Beat-filter slots match nothing under fallback tags (fallback always emits `beat: null`); `_scratch/mix_plan.json` presumably only worked because `set-tag` was run by hand. | Fresh project, no set-tag, compose with a beat slot. | Confirms Phase 5 is the critical path to "machine". |
 | **V7** | Media-override duration mismatch (e.g. a 9.8s generated clip for a 9.6s beat). | Design policy, not experiment. | Trim + `override_duration_mismatch` flag; never stretch, never loop. Phase 3. |
 | **V8** | Filtergraph complexity ceiling: a multi-lane timeline (overlays + music + SFX + captions) in ONE `filter_complex` — where does ffmpeg get unwieldy (input count, graph string length, memory)? | Synthetic stress test: 12 segments × 2 overlay lanes + music + burned captions, watch for failures/perf cliffs. | Establishes the practical lane/segment budget for Phase 2; documents when (if ever) invariant #8 needs a documented exception. |
-| **V9** | Which generation APIs are actually reachable for automated b-roll (Gemini/Veo API access, quotas, latency, per-clip cost; does "Omni" have a programmable endpoint at all vs browser-only)? | Spike: generate ONE beat via API end-to-end, log cost + wall time. | Feeds the Phase 3 adapter choice; drop-folder remains fallback regardless. |
+| **V9** | Which generation APIs are reachable for automated b-roll (access, quotas, latency, per-clip cost; which of the browser-only tools have a programmable endpoint at all)? | Spike: generate ONE beat via API end-to-end, log cost + wall time. | Informs *documentation*, not architecture — the adapter is vendor-neutral either way, and the drop-folder remains the fallback regardless. |
 | **V10** | Library single source of truth across machines (laptop vs agent box both render/tag today; byte-parity was verified manually this morning). Editing across machines needs a defined answer. | Decide: one canonical library host + sync direction, or per-machine libraries with qualified refs. | Needed before the library grows past what manual sha-checking tolerates. |
 | **V11** | Render/transcribe throughput at library scale (GPU/NVENC availability on the render box; whisper batch speed across hundreds of raws) + storage lifecycle for projects/proxies/generated b-roll. | Benchmark one heavy day's footage end-to-end; measure disk growth. | Sets `run-once` batch expectations and a retention policy (never delete sources — invariant; proxies/intermediates are fair game). |
 
@@ -145,7 +145,7 @@ Rules:
 ### Phase 3 — Media override + generation APIs *(medium; V7 policy set, D7 resolved)*
 1. `media_overrides.json` sidecar per project, keyed by `approval_key` like tag overrides: `{approval_key, clip_id, media_path, media_sha256, set_at, reviewer, notes, origin: "manual" | "generated:<adapter>"}`.
 2. CLI `set-media <project> <clip_id> <file>` and `ingest-overrides --from-dir vox-handoff/from-omni` (re-associate by exact filename, per the existing handoff contract — this stays as the manual fallback).
-3. **Generation adapter layer (D7):** `generate.py` with the same pluggable-provider shape as everything else — an adapter takes (beat clip metadata, prompt from the prompt template, target duration) and returns a media file that lands as an override with `origin: "generated:…"`. First adapter per **V9** spike findings (Gemini/Veo-class API). Prompts live in a template file (seeded from `_scratch/vox_uploads_beats/omni_prompts.md` style), never hardcoded. Cost ceiling per run in config; dry-run mode prints prompts without spending.
+3. **Generation adapter layer (D7):** `generate.py` registering a `generation` kind with `providers.register`, exactly like `perception`. An adapter takes (beat clip metadata, prompt from the prompt template, target duration) and returns a media file that lands as an override with `origin: "generated:<provider-name>"`. Ship a `generic-http` adapter and a `drop-folder` fallback; anything vendor-specific is a plugin, not a builtin. Prompts live in a template file, never hardcoded. Cost ceiling per run in config; dry-run mode prints prompts without spending.
 4. Render resolves: override path → library path → home source. Override sha is part of the signature. Duration mismatch: trim + `override_duration_mismatch` flag; never stretch, never loop.
 **AC:** (manual path) drop a file in `from-omni/`, one command, re-render uses it; (API path) one command generates b-roll for every un-overridden beat in a plan, under the cost ceiling, and re-render uses the results; missing overrides fall back to the raw beat; swapping an override invalidates approval.
 
@@ -160,7 +160,23 @@ Rules:
 4. **OTIO export (kept per amended D2):** `export-otio <project> <asm-id>` maps the v2 lane timeline onto OpenTimelineIO tracks. Export-only; exists for interchange/other users, not for Connor's loop; import round-trip stays a future decision.
 **AC:** a human can reorder, trim ±, drop a segment, add/remove an overlay, fix a card, re-render, replay, and approve — entirely in the browser, without hand-editing JSON or opening any external editor; the exported `.otio` loads in an OTIO-compatible tool; every edit is inspectable in the artifact.
 
-### Phase 5 — The tagging machine *(medium; D4 default, D6/D6a resolved; THE critical path per V6)*
+### Phase 5 — The tagging machine *(D6/D6a LANDED 2026-07-28; remainder: role/beat inference)*
+
+**Shipped:** `perception.py` (provider kind `perception`) with a deterministic offline
+reading — motion, exposure, contrast, saturation, letterbox detection, cut density, and a
+saliency-weighted reframe window from a small RGB grid, no dependencies — plus an
+`openai-compatible` provider that carries the D6 "open standards" requirement without
+naming a vendor. `tags.v2` joins those attributes to per-clip topics. `providers.py` makes
+every kind pluggable via config module or entry point, so D6 is satisfied structurally,
+not by picking a favourite model. Reframe is consumed by `fit_mode = "subject"` (closes the
+`horizontal_needs_reframe` gap in §3C) and is inside `assembly_signature`.
+
+**Still open:** per-clip `role`/`beat` inference (V6's critical path) — the fallback still
+emits no beat, so beat-filter slots match nothing without `set-tag`. Shot type, people
+count, and setting are `unknown` under the deterministic provider by design; a vision
+provider fills them.
+
+Original scope, for reference:
 1. **Taxonomy expansion (D6a)** — `tags.v3`, per-clip section grows visual/scene attributes alongside role/beat/topics:
    - `shot_type`: wide | medium | close_up | extreme_close_up | insert | screen | unknown
    - `scene_type`: talking_head | demo | performance | crowd | product | environment | b_roll_abstract | unknown

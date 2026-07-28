@@ -173,6 +173,9 @@ def plan_assembly_render(assembly: dict[str, Any], project_dir: Path, config: Vi
                     "end": round(end, 3),
                     "duration": round(max(0.0, end - start), 3),
                     "from_clip_id": segment.get("from_clip_id"),
+                    # Carried through so fit_mode = "subject" can crop to the window
+                    # perception picked; absent for segments that never got one.
+                    "reframe": segment.get("reframe"),
                     "intermediate": str(intermediate),
                     "caption_path": str(captions_dir / f"seg-{idx:03d}.srt"),
                 }
@@ -382,7 +385,7 @@ def _build_assembly_filtergraph(
             duration = float(segment["duration"])
             input_args += ["-ss", f"{start:.3f}", "-t", f"{duration:.3f}", "-i", str(video_path)]
             caption = _segment_caption(segment, burn_captions)
-            nodes += _reframe_chain(f"[{ff}:v]", vlabel, position, config, caption)
+            nodes += _reframe_chain(f"[{ff}:v]", vlabel, position, config, caption, segment)
             if source_has_audio:
                 nodes.append(
                     f"[{ff}:a]aresample=48000,aformat=sample_rates=48000:channel_layouts=stereo[{alabel}]"
@@ -433,12 +436,27 @@ def _reframe_chain(
     position: int,
     config: VideoReviewConfig,
     caption_path: Path | None,
+    segment: dict[str, Any] | None = None,
 ) -> list[str]:
     asm = config.assembly
     width, height, fps = asm.width, asm.height, asm.fps
     sub = ""
     if caption_path is not None:
         sub = f",subtitles='{_ff_filter_path(caption_path)}':force_style='{asm.caption_style}'"
+
+    if asm.fit_mode == "subject":
+        crop = _subject_crop(segment)
+        if crop is not None:
+            # Cut to the window perception picked, then fill the frame. This is what finally
+            # makes `horizontal_needs_reframe` mean something: the subject survives the crop
+            # instead of whatever happened to sit in the middle of the original frame.
+            return [
+                f"{source}crop={crop},scale={width}:{height}:force_original_aspect_ratio=increase,"
+                f"crop={width}:{height},setsar=1,fps={fps}{sub},format=yuv420p[{out_label}]"
+            ]
+        # No window for this segment (perception never ran, or the source already fits):
+        # fall through to the blur fill rather than guessing a crop.
+
     if asm.fit_mode == "crop":
         return [
             f"{source}scale={width}:{height}:force_original_aspect_ratio=increase,"
@@ -458,6 +476,27 @@ def _reframe_chain(
         f"[fg{position}]scale={width}:{height}:force_original_aspect_ratio=decrease[fg2{position}]",
         f"[bgb{position}][fg2{position}]overlay=(W-w)/2:(H-h)/2,fps={fps}{sub},format=yuv420p[{out_label}]",
     ]
+
+
+def _subject_crop(segment: dict[str, Any] | None) -> str | None:
+    """ffmpeg ``crop`` arguments for a segment's perception window, or ``None``.
+
+    Percentages become ``iw``/``ih`` expressions so the same window works whatever the
+    source resolution is. A malformed or out-of-frame window is dropped, not clamped —
+    silently shifting someone's framing is worse than falling back to the default fill.
+    """
+    crop = ((segment or {}).get("reframe") or {}).get("crop")
+    if not isinstance(crop, dict):
+        return None
+    try:
+        x, y, w, h = (float(crop[key]) for key in ("x_pct", "y_pct", "w_pct", "h_pct"))
+    except (KeyError, TypeError, ValueError):
+        return None
+    if w <= 0 or h <= 0 or x < 0 or y < 0 or x + w > 1.001 or y + h > 1.001:
+        return None
+    if w >= 0.999 and h >= 0.999:
+        return None  # full frame: nothing to crop.
+    return f"iw*{w:.4f}:ih*{h:.4f}:iw*{x:.4f}:ih*{y:.4f}"
 
 
 def _card_video_node(source: str, out_label: str, segment: dict[str, Any], config: VideoReviewConfig) -> str:

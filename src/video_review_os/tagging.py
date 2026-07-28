@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any
 
 from .config import TaggingConfig, VideoReviewConfig
+from .perception import read_perception
 from .utils import atomic_write_json, read_json, utc_now_iso
 
 ORIENTATIONS = ("vertical", "horizontal", "square", "unknown")
@@ -181,6 +182,9 @@ def _float(value: object) -> float | None:
         return None
 
 
+PROVIDER_KIND = "tagging"
+
+
 class TagProvider:
     def tag(self, source: dict[str, Any], transcript: dict[str, Any], config: VideoReviewConfig) -> dict[str, Any]:
         raise NotImplementedError
@@ -240,9 +244,10 @@ class GenericHttpTagProvider(TagProvider):
 
 
 def provider_for(config: TaggingConfig) -> TagProvider:
-    if config.provider.strip().lower() == "generic-http":
-        return GenericHttpTagProvider(config)
-    return FallbackTagProvider()
+    from . import providers
+
+    providers.ensure_builtins()
+    return providers.resolve(PROVIDER_KIND, config)
 
 
 def _sanitize_tags(raw: Any, deterministic: dict[str, Any], config: TaggingConfig) -> dict[str, Any]:
@@ -267,21 +272,177 @@ def _sanitize_tags(raw: Any, deterministic: dict[str, Any], config: TaggingConfi
     return tags
 
 
+def register_builtin_providers() -> None:
+    from . import providers
+
+    providers.register(
+        PROVIDER_KIND,
+        "fallback",
+        lambda _config: FallbackTagProvider(),
+        summary="Deterministic tags from filename, transcript keywords, and stream geometry.",
+        source="builtin",
+        fallback=True,
+    )
+    providers.register(
+        PROVIDER_KIND,
+        "generic-http",
+        GenericHttpTagProvider,
+        summary="POST source + transcript to your own tagging endpoint.",
+        source="builtin",
+        requires=("requests",),
+    )
+
+
+# --------------------------------------------------------------------------------------
+# Per-clip tags (v2) — text signals joined to what perception saw
+# --------------------------------------------------------------------------------------
+
+# Words that carry no topical meaning. Kept deliberately small: an aggressive stoplist
+# throws away domain vocabulary, and a short one only ever costs a weak topic.
+_STOPWORDS = frozenset(
+    """a about after all also am an and any are as at be been before being but by can could did
+    do does doing don for from get got had has have he her here hers him his how i if in into is
+    it its just like me more most my no not now of on one only or other our out over own she so
+    some than that the their them then there these they this those to too under up us very was we
+    were what when where which while who why will with would you your""".split()
+)
+
+
+def clip_topics(text: str, limit: int) -> list[str]:
+    """Most frequent meaningful words in a clip, longest-first on ties.
+
+    Deterministic and cheap. This is a findability aid for the library, not semantics —
+    a tagging provider that knows better is free to replace it.
+    """
+    counts: dict[str, int] = {}
+    # Digits are allowed after the first letter so product and model names ("iphone17",
+    # "q3") survive; a bare number is not a topic, so the word must start with a letter.
+    for raw in re.findall(r"[a-zA-Z][a-zA-Z0-9'-]{2,}", text.lower()):
+        word = raw.strip("'-")
+        if len(word) < 4 or word in _STOPWORDS:
+            continue
+        counts[word] = counts.get(word, 0) + 1
+    ranked = sorted(counts.items(), key=lambda item: (-item[1], -len(item[0]), item[0]))
+    return [word for word, _ in ranked[:limit]]
+
+
+def evaluate_clip(
+    candidate: dict[str, Any],
+    perception_record: dict[str, Any] | None,
+    config: TaggingConfig,
+) -> dict[str, Any]:
+    """One clip's tag record: text-derived topics plus whatever perception saw.
+
+    Perception is optional everywhere. With no ``perception.json`` the visual block is
+    all-``unknown`` and every downstream filter behaves exactly as it did before.
+    """
+    text = str(candidate.get("text", "")).strip()
+    visual = dict((perception_record or {}).get("visual") or {})
+    reframe = (perception_record or {}).get("reframe") or {}
+    duration = _float(candidate.get("end")) or 0.0
+    start = _float(candidate.get("start")) or 0.0
+
+    record = {
+        "clip_id": candidate.get("clip_id"),
+        "decision": candidate.get("decision"),
+        "start": round(start, 3),
+        "end": round(duration, 3),
+        "topics": clip_topics(text, config.max_topics),
+        "has_speech": bool(text),
+        "shot_type": visual.get("shot_type", "unknown"),
+        "scene_type": visual.get("scene_type", "unknown"),
+        "setting": visual.get("setting", "unknown"),
+        "area": visual.get("area"),
+        "people_count": visual.get("people_count", "unknown"),
+        "camera_motion": visual.get("camera_motion", "unknown"),
+        "motion_energy": visual.get("motion_energy", "unknown"),
+        "text_on_screen": visual.get("text_on_screen"),
+        "exposure": visual.get("exposure", "unknown"),
+        "objects": list(visual.get("objects") or []),
+        "visual_confidence": visual.get("confidence", 0.0),
+        "reframe_needed": bool(reframe.get("needed")),
+        "quality_flags": list((perception_record or {}).get("quality_flags") or []),
+    }
+    return record
+
+
+def summarize_visual(clip_records: list[dict[str, Any]]) -> dict[str, Any]:
+    """Roll per-clip visual attributes into a source-level summary.
+
+    ``unknown`` never wins a vote — a source with two known readings and eight unknowns
+    should describe itself by the two, not shrug.
+    """
+    def dominant(field: str) -> str:
+        counts: dict[str, int] = {}
+        for record in clip_records:
+            value = str(record.get(field) or "unknown")
+            if value == "unknown":
+                continue
+            counts[value] = counts.get(value, 0) + 1
+        if not counts:
+            return "unknown"
+        return sorted(counts.items(), key=lambda item: (-item[1], item[0]))[0][0]
+
+    reframe_count = sum(1 for record in clip_records if record.get("reframe_needed"))
+    flags: list[str] = []
+    for record in clip_records:
+        for flag in record.get("quality_flags") or []:
+            if flag not in flags:
+                flags.append(flag)
+    return {
+        "clips_analyzed": len(clip_records),
+        "dominant_scene_type": dominant("scene_type"),
+        "dominant_shot_type": dominant("shot_type"),
+        "dominant_setting": dominant("setting"),
+        "dominant_camera_motion": dominant("camera_motion"),
+        "clips_needing_reframe": reframe_count,
+        "visual_flags": sorted(flags),
+    }
+
+
 def tag_project(project_dir: Path, config: VideoReviewConfig) -> Path:
+    """Write ``tags.json`` (schema v2).
+
+    v2 is strictly additive over v1: the source-level ``tags`` record keeps every key it
+    ever had, gains a ``visual`` summary, and is joined by a new per-clip ``clips`` list.
+    Readers written against v1 keep working untouched.
+    """
     source = read_json(project_dir / "source.json")
     transcript_path = project_dir / "transcript.json"
     transcript = read_json(transcript_path) if transcript_path.exists() else {}
     provider = provider_for(config.tagging)
     result = provider.tag(source, transcript, config)
+    source_tags = dict(result.get("tags", {}))
+
+    clip_records: list[dict[str, Any]] = []
+    clips_path = project_dir / "clips.json"
+    if clips_path.exists():
+        perception_by_clip = read_perception(project_dir)
+        for candidate in read_json(clips_path).get("candidates", []) or []:
+            clip_records.append(
+                evaluate_clip(candidate, perception_by_clip.get(str(candidate.get("clip_id"))), config.tagging)
+            )
+
+    visual_summary = summarize_visual(clip_records)
+    source_tags["visual"] = visual_summary
+    # Distinct from `horizontal_needs_reframe`, which is a geometry observation: this
+    # flag means N clips have an actual computed window, which render's
+    # `fit_mode = "subject"` can act on.
+    if visual_summary["clips_needing_reframe"]:
+        flags = source_tags.setdefault("quality_flags", [])
+        if "clips_need_reframe" not in flags:
+            flags.append("clips_need_reframe")
+
     artifact = {
-        "schema_version": "video_review_os.tags.v1",
+        "schema_version": "video_review_os.tags.v2",
         "created_at": utc_now_iso(),
         "project_id": source["project_id"],
         "source_sha256": source["source"]["sha256"],
         "provider": result.get("provider", "fallback"),
         "status": result.get("status", "ok"),
         "buckets": list(config.tagging.buckets),
-        "tags": result.get("tags", {}),
+        "tags": source_tags,
+        "clips": clip_records,
     }
     if result.get("errors"):
         artifact["errors"] = result["errors"]

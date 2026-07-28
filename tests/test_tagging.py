@@ -88,7 +88,7 @@ def test_tag_project_round_trip(tmp_path):
     atomic_write_json(project / "transcript.json", transcript("the ceremony begins"))
     out = tag_project(project, VideoReviewConfig())
     artifact = read_json(out)
-    assert artifact["schema_version"] == "video_review_os.tags.v1"
+    assert artifact["schema_version"] == "video_review_os.tags.v2"
     assert artifact["provider"] == "fallback"
     assert artifact["tags"]["event_type"] == "wedding"
     assert artifact["tags"]["bucket"] in artifact["buckets"]

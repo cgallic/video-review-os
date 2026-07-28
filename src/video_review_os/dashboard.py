@@ -8,6 +8,7 @@ from typing import Any
 from .approval import approval_status, assembly_approval_status, load_approvals
 from .config import VideoReviewConfig
 from .edits import edits_for_assembly, load_assembly_edits
+from .perception import read_perception
 from .utils import atomic_write_json, atomic_write_text, ensure_dir, read_json, utc_now_iso
 
 
@@ -123,6 +124,7 @@ def _project_summary(project_dir: Path) -> dict[str, Any]:
     visuals_by_clip = {item["clip_id"]: _visual_with_uris(item, project_dir) for item in visuals.get("visuals", [])}
     renders_by_clip = {item["clip_id"]: _render_with_http(item, project_dir) for item in renders.get("renders", [])}
     post_by_clip = {item["clip_id"]: item for item in post_queue.get("items", [])}
+    perception_by_clip = read_perception(project_dir)
     candidates = []
     for candidate in clips.get("candidates", []):
         candidates.append(
@@ -140,6 +142,8 @@ def _project_summary(project_dir: Path) -> dict[str, Any]:
                 "caption": captions_by_clip.get(candidate["clip_id"]),
                 "scenes": scenes_by_clip.get(candidate["clip_id"]),
                 "visual": visuals_by_clip.get(candidate["clip_id"]),
+                # What the pixels showed, when perception has run. Absent otherwise.
+                "perception": perception_by_clip.get(candidate["clip_id"]),
                 "render": renders_by_clip.get(candidate["clip_id"]),
                 "post_queue": post_by_clip.get(candidate["clip_id"]),
                 "approval_status": approval_status(candidate, approvals),
@@ -734,6 +738,10 @@ function renderClip(clip, pid) {{
           ${{clip.caption ? `<span class="pill">captions ${{escapeHtml(clip.caption.status)}}</span>` : ''}}
           ${{clip.scenes ? `<span class="pill">frames ${{writtenFrames(clip.scenes)}}/${{clip.scenes.frames?.length || 0}}</span>` : ''}}
           ${{clip.visual ? `<span class="pill">visual ${{escapeHtml(clip.visual.status)}}</span>` : ''}}
+          ${{clip.perception?.visual?.scene_type && clip.perception.visual.scene_type !== 'unknown' ? `<span class="pill">${{escapeHtml(clip.perception.visual.scene_type)}}</span>` : ''}}
+          ${{clip.perception?.visual?.shot_type && clip.perception.visual.shot_type !== 'unknown' ? `<span class="pill">${{escapeHtml(clip.perception.visual.shot_type)}}</span>` : ''}}
+          ${{clip.perception?.reframe?.needed ? `<span class="pill decision-trim">reframe</span>` : ''}}
+          ${{(clip.perception?.quality_flags || []).map(f => `<span class="pill decision-trim">${{escapeHtml(f)}}</span>`).join('')}}
           ${{clip.render ? `<span class="pill">render ${{escapeHtml(clip.render.status)}}</span>` : ''}}
           ${{clip.post_queue ? `<span class="pill">post ${{escapeHtml(clip.post_queue.status)}}</span>` : ''}}
           ${{clip.decision !== 'reject' && clip.approval_status !== 'approved' ? `<button class="btn btn-approve editor" data-action="approve-clip" data-project="${{escapeHtml(pid)}}" data-clip="${{escapeHtml(clip.clip_id)}}">Approve</button>` : ''}}
@@ -746,6 +754,7 @@ function renderClip(clip, pid) {{
         ${{clip.draft ? `<details><summary>Draft copy</summary><pre>${{escapeHtml(JSON.stringify(clip.draft, null, 2))}}</pre></details>` : ''}}
         ${{clip.caption ? `<details><summary>Caption files</summary><pre>${{escapeHtml(JSON.stringify(clip.caption, null, 2))}}</pre></details>` : ''}}
         ${{clip.visual ? `<details><summary>Visual drafts</summary><pre>${{escapeHtml(JSON.stringify(clip.visual, null, 2))}}</pre></details>` : ''}}
+        ${{clip.perception ? `<details><summary>Visual perception</summary><pre>${{escapeHtml(JSON.stringify({{visual: clip.perception.visual, reframe: clip.perception.reframe, signals: clip.perception.signals}}, null, 2))}}</pre></details>` : ''}}
         ${{clip.post_queue ? `<details><summary>Post queue item</summary><pre>${{escapeHtml(JSON.stringify(clip.post_queue, null, 2))}}</pre></details>` : ''}}
         ${{clip.flags.length ? `<details><summary>Quality flags</summary><pre>${{escapeHtml(JSON.stringify(clip.flags, null, 2))}}</pre></details>` : ''}}
       </article>
