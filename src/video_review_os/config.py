@@ -62,9 +62,72 @@ class CopyConfig:
 
 
 @dataclass(frozen=True)
+class PluginsConfig:
+    """Third-party provider discovery. See ``providers.py``."""
+
+    modules: tuple[str, ...] = ()  # import paths registered at startup
+    use_entry_points: bool = True  # honour installed `video_review_os.providers` entry points
+
+
+@dataclass(frozen=True)
+class PerceptionConfig:
+    """Visual perception — reads the picture, not the words.
+
+    ``provider`` names a registered implementation; nothing here is vendor-specific.
+    ``base_url_env``/``model`` drive the openai-compatible provider, which is equally
+    happy pointed at a local runtime or any hosted vision model.
+    """
+
+    provider: str = "fallback"
+    include_decisions: tuple[str, ...] = ("keep", "trim", "review")
+    target_aspect: str = "9:16"
+    # Deterministic sampling budget. Small on purpose: signal, not fidelity.
+    sample_fps: float = 4.0
+    sample_width: int = 48
+    sample_height: int = 27
+    max_frames: int = 48
+    sample_timeout_seconds: float = 60.0
+    # Hosted provider knobs.
+    base_url_env: str = "VIDEO_REVIEW_VISION_BASE_URL"
+    api_key_env: str = "VIDEO_REVIEW_VISION_API_KEY"
+    model: str = ""
+    max_frames_per_clip: int = 3
+    timeout_seconds: float = 120.0
+    hosted_endpoint_env: str = "VIDEO_REVIEW_PERCEPTION_ENDPOINT"
+    hosted_api_key_env: str = "VIDEO_REVIEW_PERCEPTION_API_KEY"
+    # Free-ish labels are sanitized against this list so tags stay filterable.
+    areas: tuple[str, ...] = (
+        "office",
+        "studio",
+        "venue",
+        "stage",
+        "dance_floor",
+        "outside",
+        "vehicle",
+        "home",
+        "kitchen",
+        "gym",
+        "retail",
+    )
+    max_objects: int = 8
+
+
+@dataclass(frozen=True)
 class CaptionConfig:
+    """Caption timing follows subtitle practice, not vibes.
+
+    ``max_reading_cps`` (characters per second) is the accessibility constraint that
+    actually governs legibility; ``min_seconds`` stops one-word cues from flashing.
+    ``max_lines``/``max_chars_per_line`` keep a cue inside the safe area on a phone.
+    """
+
     max_chars: int = 42
     max_seconds: float = 3.5
+    min_seconds: float = 1.0
+    max_lines: int = 2
+    max_chars_per_line: int = 21
+    max_reading_cps: float = 17.0
+    break_on_clauses: bool = True
     include_decisions: tuple[str, ...] = ("keep", "trim", "review")
 
 
@@ -104,6 +167,7 @@ class TaggingConfig:
         "broll_no_text_trending",
     )
     default_bucket: str = "broll_trending"
+    max_topics: int = 6  # per-clip keyword topics in the v2 record
 
 
 @dataclass(frozen=True)
@@ -124,7 +188,9 @@ class AssemblyConfig:
     width: int = 1080
     height: int = 1920
     fps: int = 30
-    fit_mode: str = "blur"  # blur | crop | pad — how source aspect maps into the target frame
+    # blur | crop | pad | subject — how source aspect maps into the target frame.
+    # "subject" uses the perception reframe window and falls back to blur without one.
+    fit_mode: str = "blur"
     card_background: str = "#111827"
     card_text_color: str = "#ffffff"
     card_font_path: str = ""
@@ -155,11 +221,13 @@ class RenderConfig:
 class VideoReviewConfig:
     paths: PathsConfig = field(default_factory=PathsConfig)
     media: MediaConfig = field(default_factory=MediaConfig)
+    plugins: PluginsConfig = field(default_factory=PluginsConfig)
     transcription: TranscriptionConfig = field(default_factory=TranscriptionConfig)
     diarization: DiarizationConfig = field(default_factory=DiarizationConfig)
     gate: GateConfig = field(default_factory=GateConfig)
     copy: CopyConfig = field(default_factory=CopyConfig)
     tagging: TaggingConfig = field(default_factory=TaggingConfig)
+    perception: PerceptionConfig = field(default_factory=PerceptionConfig)
     captions: CaptionConfig = field(default_factory=CaptionConfig)
     scenes: SceneConfig = field(default_factory=SceneConfig)
     visuals: VisualConfig = field(default_factory=VisualConfig)
@@ -176,11 +244,15 @@ class VideoReviewConfig:
         return cls(
             paths=_paths_config(raw.get("paths", {}), base),
             media=_section(MediaConfig, raw.get("media", {})),
+            plugins=_tuple_section(PluginsConfig, raw.get("plugins", {}), ("modules",)),
             transcription=_section(TranscriptionConfig, raw.get("transcription", {})),
             diarization=_section(DiarizationConfig, raw.get("diarization", {})),
             gate=_section(GateConfig, raw.get("quality_gate", {})),
             copy=_section(CopyConfig, raw.get("copy", {})),
             tagging=_tagging_config(raw.get("tagging", {})),
+            perception=_tuple_section(
+                PerceptionConfig, raw.get("perception", {}), ("include_decisions", "areas")
+            ),
             captions=_caption_config(raw.get("captions", {})),
             scenes=_scene_config(raw.get("scenes", {})),
             visuals=_visual_config(raw.get("visuals", {}), base),
@@ -194,6 +266,17 @@ def _section(cls: type[Any], values: dict[str, Any]) -> Any:
     allowed = cls.__dataclass_fields__.keys()  # type: ignore[attr-defined]
     clean = {key: value for key, value in values.items() if key in allowed}
     return cls(**clean)
+
+
+def _tuple_section(cls: type[Any], values: dict[str, Any], tuple_keys: tuple[str, ...]) -> Any:
+    """Build a dataclass whose TOML lists must land as tuples (frozen configs stay hashable)."""
+    defaults = cls()
+    scalars = {key: value for key, value in values.items() if key not in tuple_keys}
+    config = _section(cls, scalars)
+    overrides = {
+        key: tuple(values[key]) for key in tuple_keys if isinstance(values.get(key), (list, tuple))
+    }
+    return replace(config, **overrides) if overrides else config
 
 
 def _paths_config(values: dict[str, Any], base: Path) -> PathsConfig:
@@ -238,15 +321,7 @@ def _tagging_config(values: dict[str, Any]) -> TaggingConfig:
 
 
 def _caption_config(values: dict[str, Any]) -> CaptionConfig:
-    defaults = CaptionConfig()
-    include_decisions = values.get("include_decisions", list(defaults.include_decisions))
-    clean = {key: value for key, value in values.items() if key != "include_decisions"}
-    config = _section(CaptionConfig, clean)
-    return CaptionConfig(
-        max_chars=config.max_chars,
-        max_seconds=config.max_seconds,
-        include_decisions=tuple(include_decisions),
-    )
+    return _tuple_section(CaptionConfig, values, ("include_decisions",))
 
 
 def _assembly_config(values: dict[str, Any]) -> AssemblyConfig:
@@ -315,6 +390,14 @@ ffmpeg_path = "ffmpeg"
 ffprobe_path = "ffprobe"
 copy_source_to_project = false
 
+[plugins]
+# Third-party providers. Each module is imported at startup; anything it registers
+# (via video_review_os.providers.register) becomes selectable by name below.
+# Installed packages can also advertise a "video_review_os.providers" entry point.
+# Run `video-review-os providers` to see everything currently selectable.
+modules = []
+use_entry_points = true
+
 [transcription]
 # Options: fallback, whisper, faster-whisper, generic-http
 provider = "fallback"
@@ -361,10 +444,46 @@ venues = []
 # First-class content buckets. A clip never leaves the tagger without one.
 buckets = ["broll_trending", "real_gfa", "direct_camera", "broll_own_audio", "broll_no_text_trending"]
 default_bucket = "broll_trending"
+# Per-clip keyword topics in the v2 record (source-level tags are unchanged from v1).
+max_topics = 6
+
+[perception]
+# What the pixels say: shot/scene attributes, motion, exposure, and a subject-aware
+# reframe window. No vendor is hardcoded — pick any registered provider.
+#   fallback          deterministic, offline, dependency-free (default)
+#   openai-compatible any vision model behind a chat-completions base_url
+#   generic-http      your own perception service
+provider = "fallback"
+include_decisions = ["keep", "trim", "review"]
+target_aspect = "9:16"
+# Deterministic sampling budget — small grids, evenly spread across the clip.
+sample_fps = 4.0
+sample_width = 48
+sample_height = 27
+max_frames = 48
+sample_timeout_seconds = 60.0
+# For provider = "openai-compatible". Point base_url at anything that speaks the shape:
+# a local runtime (Ollama/vLLM/LM Studio) or any hosted vision model. Model is a string.
+base_url_env = "VIDEO_REVIEW_VISION_BASE_URL"
+api_key_env = "VIDEO_REVIEW_VISION_API_KEY"
+model = ""
+max_frames_per_clip = 3
+timeout_seconds = 120.0
+# For provider = "generic-http".
+hosted_endpoint_env = "VIDEO_REVIEW_PERCEPTION_ENDPOINT"
+hosted_api_key_env = "VIDEO_REVIEW_PERCEPTION_API_KEY"
+# Free-ish location labels are sanitized to this list so tags stay filterable.
+areas = ["office", "studio", "venue", "stage", "dance_floor", "outside", "vehicle", "home", "kitchen", "gym", "retail"]
+max_objects = 8
 
 [captions]
-max_chars = 42
+max_chars = 42                 # hard ceiling for a whole cue
 max_seconds = 3.5
+min_seconds = 1.0              # no strobing one-word flashes
+max_lines = 2                  # subtitle practice: never more than two lines on screen
+max_chars_per_line = 21        # keeps a line inside the safe area on a phone
+max_reading_cps = 17.0         # characters per second a viewer can comfortably read
+break_on_clauses = true        # split at punctuation/conjunctions, not mid-phrase
 include_decisions = ["keep", "trim", "review"]
 
 [scenes]
@@ -403,7 +522,9 @@ title_card_position = "tail"   # head | tail | none — "tail" keeps the hook up
 width = 1080
 height = 1920
 fps = 30
-fit_mode = "blur"              # blur | crop | pad — how source aspect fills the vertical frame
+# blur | crop | pad | subject. "subject" crops to the window perception picked for each
+# clip (keeping the subject in frame) and falls back to blur for clips without one.
+fit_mode = "blur"
 card_background = "#111827"
 card_text_color = "#ffffff"
 # Font used to draw card text into the video. Leave blank to auto-detect a system font;

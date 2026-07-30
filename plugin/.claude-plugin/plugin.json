@@ -1,0 +1,38 @@
+{
+  "name": "video-review-os",
+  "version": "0.5.0",
+  "description": "Local-first video review, tagging, perception, and vertical reframing. Turns raw footage into reviewable clip drafts, edit assemblies, captions, and renders — with no auto-publish and no vendor lock-in.",
+  "author": {
+    "name": "Video Review OS contributors"
+  },
+  "homepage": "https://github.com/cgallic/video-review-os",
+  "license": "MIT",
+  "keywords": [
+    "video",
+    "editing",
+    "ffmpeg",
+    "transcription",
+    "captions",
+    "reframe",
+    "creator-tools"
+  ],
+  "skills": [
+    "./skills/video-review-os",
+    "./skills/video-perception",
+    "./skills/video-tagging",
+    "./skills/video-review-os-plugins"
+  ],
+  "commands": [
+    "./commands/review-footage.md"
+  ],
+  "mcpServers": {
+    "video-review-os": {
+      "command": "python3",
+      "args": ["${CLAUDE_PLUGIN_ROOT}/mcp/server.py"],
+      "env": {
+        "VIDEO_REVIEW_CONFIG": "${VIDEO_REVIEW_CONFIG:-}",
+        "VIDEO_REVIEW_WORKSPACE": "${VIDEO_REVIEW_WORKSPACE:-}"
+      }
+    }
+  }
+}

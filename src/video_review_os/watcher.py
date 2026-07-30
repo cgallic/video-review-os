@@ -87,6 +87,7 @@ def _process_one(
     visuals: bool = True,
     assemble: bool = True,
     post_queue: bool = False,
+    perception: bool = True,
 ) -> Path:
     """Run the full pipeline for a single video. Returns project dir."""
     # Import here to keep the watcher module lightweight at import time.
@@ -96,6 +97,7 @@ def _process_one(
     from .copy import draft_project_copy
     from .dashboard import build_dashboard
     from .ingest import ingest_video
+    from .perception import perceive_project
     from .posting import create_assembly_post_queue
     from .render import render_assemblies
     from .scenes import extract_project_scenes
@@ -108,11 +110,15 @@ def _process_one(
     project = ingest_video(video_path, config)
     transcribe_project(project, config)
     select_project_clips(project, config)
+    # Scenes before perception (a vision provider reads those stills), and both before
+    # tagging so tags.json carries the visual attributes in one pass.
+    if scenes:
+        extract_project_scenes(project, config)
+    if perception:
+        perceive_project(project, config)
     tag_project(project, config)
     draft_project_copy(project, config)
     write_project_captions(project, config)
-    if scenes:
-        extract_project_scenes(project, config)
     if visuals:
         make_project_visuals(project, config)
     if assemble:
@@ -137,6 +143,7 @@ def watch_loop(
     visuals: bool = True,
     assemble: bool = True,
     post_queue: bool = False,
+    perception: bool = True,
     _stop_event: threading.Event | None = None,
 ) -> None:
     """
@@ -182,6 +189,7 @@ def watch_loop(
                     burn_captions=burn_captions,
                     scenes=scenes,
                     visuals=visuals,
+                    perception=perception,
                     assemble=assemble,
                     post_queue=post_queue,
                 )

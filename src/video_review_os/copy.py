@@ -9,6 +9,9 @@ from .quality_gate import score_copy_text
 from .utils import atomic_write_json, read_json, utc_now_iso
 
 
+PROVIDER_KIND = "copy"
+
+
 class CopyProvider:
     def generate(self, candidate: dict[str, Any]) -> dict[str, Any]:
         raise NotImplementedError
@@ -59,10 +62,32 @@ class GenericHttpCopyProvider(CopyProvider):
         }
 
 
+def register_builtin_providers() -> None:
+    from . import providers
+
+    providers.register(
+        PROVIDER_KIND,
+        "fallback",
+        lambda _config: FallbackCopyProvider(),
+        summary="Deterministic title/hook/caption drawn from the transcript.",
+        source="builtin",
+        fallback=True,
+    )
+    providers.register(
+        PROVIDER_KIND,
+        "generic-http",
+        GenericHttpCopyProvider,
+        summary="POST the candidate to your own copy endpoint.",
+        source="builtin",
+        requires=("requests",),
+    )
+
+
 def provider_for(config: CopyConfig) -> CopyProvider:
-    if config.provider.strip().lower() == "generic-http":
-        return GenericHttpCopyProvider(config)
-    return FallbackCopyProvider()
+    from . import providers
+
+    providers.ensure_builtins()
+    return providers.resolve(PROVIDER_KIND, config)
 
 
 def draft_project_copy(project_dir: Path, config: VideoReviewConfig) -> Path:

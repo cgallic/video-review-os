@@ -9,6 +9,9 @@ from .config import TranscriptionConfig, VideoReviewConfig
 from .utils import atomic_write_json, compute_transcript_hash, read_json, utc_now_iso
 
 
+PROVIDER_KIND = "transcription"
+
+
 class Transcriber(ABC):
     @abstractmethod
     def transcribe(self, video_path: Path, source: dict[str, Any]) -> dict[str, Any]:
@@ -153,17 +156,51 @@ class GenericHttpTranscriber(Transcriber):
         )
 
 
+def register_builtin_providers() -> None:
+    from . import providers
+
+    providers.register(
+        PROVIDER_KIND,
+        "fallback",
+        lambda _config: FallbackTranscriber(),
+        summary="No transcription. Writes an empty, valid transcript.",
+        source="builtin",
+        fallback=True,
+    )
+    providers.register_alias(PROVIDER_KIND, "none", "fallback")
+    providers.register(
+        PROVIDER_KIND,
+        "whisper",
+        WhisperTranscriber,
+        summary="Local openai-whisper.",
+        source="builtin",
+        requires=("openai-whisper",),
+    )
+    providers.register(
+        PROVIDER_KIND,
+        "faster-whisper",
+        FasterWhisperTranscriber,
+        summary="Local faster-whisper (CTranslate2).",
+        source="builtin",
+        requires=("faster-whisper",),
+    )
+    providers.register(
+        PROVIDER_KIND,
+        "generic-http",
+        GenericHttpTranscriber,
+        summary="POST audio to your own transcription endpoint.",
+        source="builtin",
+        requires=("requests",),
+    )
+
+
 def transcriber_for(config: TranscriptionConfig) -> Transcriber:
-    provider = config.provider.strip().lower()
-    if provider in {"", "fallback", "none"}:
-        return FallbackTranscriber()
-    if provider == "whisper":
-        return WhisperTranscriber(config)
-    if provider == "faster-whisper":
-        return FasterWhisperTranscriber(config)
-    if provider == "generic-http":
-        return GenericHttpTranscriber(config)
-    return FallbackTranscriber(f"Unknown transcription provider: {config.provider}")
+    from . import providers
+
+    providers.ensure_builtins()
+    if providers.spec_for(PROVIDER_KIND, config.provider) is None:
+        return FallbackTranscriber(f"Unknown transcription provider: {config.provider}")
+    return providers.resolve(PROVIDER_KIND, config)
 
 
 def transcribe_project(project_dir: Path, config: VideoReviewConfig) -> Path:

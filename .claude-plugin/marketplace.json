@@ -1,0 +1,20 @@
+{
+  "name": "video-review-os",
+  "owner": {
+    "name": "Video Review OS contributors",
+    "url": "https://github.com/cgallic/video-review-os"
+  },
+  "metadata": {
+    "description": "Local-first video review, tagging, visual perception, and vertical reframing.",
+    "version": "0.5.0"
+  },
+  "plugins": [
+    {
+      "name": "video-review-os",
+      "source": "./plugin",
+      "description": "Review, tag, cut, and reframe video locally. Pluggable providers for transcription, tagging, and visual perception — no vendor lock-in, no auto-publish.",
+      "category": "media",
+      "keywords": ["video", "editing", "ffmpeg", "captions", "reframe", "creator-tools"]
+    }
+  ]
+}

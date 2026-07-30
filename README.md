@@ -18,6 +18,7 @@ The default is still review-only. It does not publish automatically, does not co
 Video Review OS is for the first-pass review work that happens before a clip becomes public:
 
 - Ingest raw videos from a local watch folder.
+- Run any of it from a coding agent: `plugin/` installs into Claude Code, Codex CLI, Gemini CLI, Cursor, or Copilot as portable skills plus an MCP server.
 - Inspect media with `ffprobe`.
 - Transcribe with local Whisper, faster-whisper, hosted adapters, or deterministic fallback.
 - Select candidate clip ranges from transcript and timing data.
@@ -29,6 +30,8 @@ Video Review OS is for the first-pass review work that happens before a clip bec
 - Write SRT and VTT caption sidecars.
 - Optionally burn captions into MP4 renders.
 - Extract representative frame stills for each candidate clip.
+- **Analyze what the pixels show** — shot/scene attributes, motion, exposure, on-screen text, and a subject-aware crop window — with a deterministic offline pass or any vision model you point it at.
+- **Reframe horizontal footage for vertical** by cropping to that window instead of blindly centring.
 - Generate thumbnail and vertical scene-card SVG drafts from frames.
 - Overlay optional local mascot/logo assets from config.
 - Draft hooks, titles, captions, and review notes.
@@ -51,7 +54,8 @@ Video Review OS is for the first-pass review work that happens before a clip bec
 | `source.json` | File hash, original path, active path, media metadata, streams, codecs, and safety state. |
 | `transcript.json` | Transcript segments and word timestamps when transcription is configured. |
 | `clips.json` | Candidate clip ranges with `keep`, `trim`, `review`, or `reject` decisions. Candidates also carry a `transcript_sha256` lineage ref and, once `score` has run, an additive `intent`/`intent_confidence`/`profile_scores` layer that never changes the decision. |
-| `tags.json` | Content tag record for the source: event type, performer, venue, energy, vocal presence, orientation, `usable_vertical`, and a first-class content `bucket`. |
+| `tags.json` | Content tag record for the source (schema v2): event type, performer, venue, energy, vocal presence, orientation, `usable_vertical`, a first-class content `bucket`, a `visual` summary, and a per-clip `clips` list with topics and visual attributes. |
+| `perception.json` | What the pixels show per clip: shot/scene type, setting, people count, camera motion, exposure/contrast/saturation, on-screen text, subject position, and the reframe window that keeps the subject in a vertical frame. |
 | `quality_gate` entries | Audience-first flags plus `repair_ops` (actionable trim/drop/lead-in instructions) for each candidate. |
 | `silence.json` | Detected audio dead-air intervals (`silencedetect`) the assembly layer drops. |
 | `storyboard.json` | Proposal for how candidates become assemblies: members, order, bridge/title cards, rationale. |
@@ -103,6 +107,9 @@ flowchart LR
     U --> V["Render assembly MP4 (single-pass: reframe + loudnorm + music + captions)"]
     F --> K["SRT/VTT captions"]
     F --> L["Frame extraction"]
+    L --> PER["Visual perception (attributes + reframe window)"]
+    PER --> TG["Tags v2 (topics + visual attributes)"]
+    PER --> U
     L --> M["Thumbnail SVGs"]
     L --> N["Scene-card SVGs"]
     K --> O["Static dashboard"]
@@ -169,6 +176,117 @@ It flags:
 
 ![Video Review OS decision gate](docs/diagrams/decision-gate.svg)
 
+## Everything AI Is A Plugin
+
+No vendor is named anywhere in this codebase. Six capabilities — transcription, diarization, copy, tagging, storyboard, and visual perception — are *kinds* with named *providers*, resolved at runtime from `config.toml`. "Use model X" is a config edit, never a patch.
+
+```bash
+video-review-os providers          # every capability and the active implementation
+video-review-os providers --json   # the same, machine-readable
+```
+
+| Kind | Builtin providers |
+| --- | --- |
+| `transcription` | `fallback`, `whisper`, `faster-whisper`, `generic-http` |
+| `diarization` | `none`, `generic-http` |
+| `copy` | `fallback`, `generic-http` |
+| `tagging` | `fallback`, `generic-http` |
+| `storyboard` | `fallback`, `generic-http` |
+| `perception` | `fallback`, `openai-compatible`, `generic-http` |
+
+Every kind has a deterministic fallback that needs no key and no network, and two rules hold for all of them: a provider never raises out of its public method, and its output is sanitized to the known schema before it reaches an artifact. A provider that fails degrades to the fallback and records why.
+
+### Adding your own
+
+Two ways, neither of which requires forking:
+
+```toml
+# config.toml — import a module and use what it registers
+[plugins]
+modules = ["my_studio.perception"]
+
+[perception]
+provider = "my-perception"
+```
+
+```python
+# my_studio/perception.py
+from video_review_os import providers
+from video_review_os.perception import PROVIDER_KIND, PerceptionProvider
+
+def register_providers() -> None:
+    providers.register(PROVIDER_KIND, "my-perception", MyPerception)
+```
+
+Or ship an installed package advertising a `video_review_os.providers` entry point whose value is a zero-argument callable. Either way `video-review-os providers` lists it, and a plugin that fails to import is reported rather than raised.
+
+## Use It From Any Agent Harness
+
+`plugin/` is an installable harness plugin: portable `SKILL.md` skills plus a stdlib-only MCP server. The same directory loads in Claude Code, Codex CLI, Gemini CLI, Cursor, and Copilot.
+
+```bash
+# Claude Code
+claude plugin marketplace add cgallic/video-review-os
+claude plugin install video-review-os
+
+# Gemini CLI
+gemini extensions install https://github.com/cgallic/video-review-os
+
+# Codex CLI / Cursor / anything else with MCP
+python3 plugin/mcp/server.py     # stdio JSON-RPC, no dependencies
+```
+
+The server exposes `vros_providers`, `vros_scan`, `vros_ingest`, `vros_review`, `vros_perceive`, `vros_tag`, `vros_read_artifact`, `vros_render`, `vros_library_search`, and `vros_dashboard`. There is no publish tool and there will not be one — an agent driving this gets exactly the ceiling a human at the CLI has. Full per-harness setup is in [`plugin/README.md`](plugin/README.md).
+
+## Visual Perception
+
+Everything upstream of this reads words. `perceive` looks at the pixels and writes `perception.json`: per-clip visual attributes plus a subject-aware reframe window.
+
+```bash
+video-review-os perceive <project>
+```
+
+| Field | Values |
+| --- | --- |
+| `shot_type` | wide, medium, close_up, extreme_close_up, insert, screen, unknown |
+| `scene_type` | talking_head, demo, performance, crowd, product, environment, b_roll_abstract, unknown |
+| `setting` / `area` | indoor, outdoor, unknown / a label from `[perception] areas` |
+| `people_count` | 0, 1, 2, group, unknown |
+| `camera_motion` / `motion_energy` | static, handheld, pan, zoom, moving, unknown / still, low, medium, high |
+| `exposure`, `contrast`, `saturation` | readings from the luma distribution |
+| `text_on_screen` | true, false, or null when the signal is ambiguous |
+| `subject_region`, `subject_x_pct` | where the salient content sits |
+| `reframe` | whether the clip needs reframing, and the crop window that keeps the subject |
+
+The default `fallback` provider is deterministic, offline, and dependency-free: one ffmpeg decode per clip at 48×27, then motion, exposure, contrast, saturation, letterbox detection, cut density, and a saliency-weighted crop computed in pure Python. No model, no key, no network.
+
+It answers `unknown` for shot type, people count, and setting **deliberately** — those are not knowable from a luma grid, and a plausible guess would poison every downstream filter that trusts them. `unknown` means "nobody has looked yet", not "the analysis failed". For the same reason `camera_motion` is only ever `static` or `unknown` here: a whole-frame delta cannot tell a panning camera from a subject moving in front of a locked-off one.
+
+To fill those in, point the `openai-compatible` provider at any vision model:
+
+```toml
+[perception]
+provider = "openai-compatible"
+model = "<whatever your endpoint serves>"
+base_url_env = "VIDEO_REVIEW_VISION_BASE_URL"   # e.g. http://localhost:11434/v1
+api_key_env  = "VIDEO_REVIEW_VISION_API_KEY"
+```
+
+It sends the clip's `scenes/` stills and the allowed vocabulary, then sanitizes the reply against that vocabulary. A model cannot invent an enum value, cannot return an out-of-frame crop, and cannot break the run by failing.
+
+### Subject-Aware Reframing
+
+`horizontal_needs_reframe` used to be a sticker with nothing behind it. Now it has a window:
+
+```toml
+[assembly]
+fit_mode = "subject"   # blur | crop | pad | subject
+```
+
+Each segment is cropped to its perception window and scaled to fill the vertical frame; segments without a window fall back to the blur fill rather than guessing a crop. The window is part of `assembly_signature`, so changing the framing correctly invalidates a prior approval — and a project that never ran perception signs byte-identically to before, keeping its existing approvals valid.
+
+The window is placed on the subject's centre of mass over the clip and biased back toward centre in proportion to how uncertain the reading is: a clearly localized subject is trusted almost completely, diffuse energy produces a centred window rather than a confident wrong one. It is one static window per segment, not a per-frame tracked crop — a subject that travels further than the window is wide will not stay fully inside it. Cut such a clip shorter so each segment gets its own window, or reframe that one by hand.
+
 ## Content Tags
 
 The quality gate decides whether a range is usable. The tagger answers a different question: *what is this source, and where does it belong?* `tag` reads `source.json` and `transcript.json` and writes one `tags.json` record per source video:
@@ -185,6 +303,12 @@ The quality gate decides whether a range is usable. The tagger answers a differe
 | `bucket` | the above, mapped to a content lane | `real_gfa`, `direct_camera`, `broll_trending` |
 
 The auto-tags are a deterministic first pass meant to be inspected and refined — same contract as the storyboard and copy layers. The `fallback` provider is heuristic and always available; point `provider = "generic-http"` at your own endpoint to refine them, and the response is sanitized so a provider can only return known buckets and orientations. Every source leaves the tagger with exactly one `bucket` (`default_bucket` when no signal is found), so a downstream conveyor can plan against the content mix.
+
+### Per-clip tags (schema v2)
+
+`tags.json` also carries a `clips` list: per-clip `topics` (frequent meaningful words from that clip's text), `has_speech`, `reframe_needed`, and every visual attribute perception found. `tags["visual"]` rolls those up into a source-level summary where `unknown` never wins a vote — a source with two known readings and eight unknowns describes itself by the two.
+
+v2 is strictly additive over v1: the source-level record keeps every key it always had, so readers written against v1 keep working. With no `perception.json` the visual fields are all `unknown` and everything else works exactly as before — perception is optional, not a prerequisite.
 
 ## Clip Decisions
 
@@ -249,7 +373,7 @@ The assembly layer is built to produce something a person would actually post, n
 - **Audio-truth silence removal.** `silence` runs `silencedetect` over the source and the assembly drops real dead air (breaths, room tone, untranscribed pauses), not just transcript word-gaps.
 - **Hook-first.** Title cards default to the tail (`title_card_position`), so the strongest moment opens the short instead of a branded slate.
 - **Heuristic combiner.** The fallback storyboard merges a clip that starts mid-thought with its immediate lead-in, and folds in adjacent short clips — so `add_lead_in` gets resolved without an LLM. Conservative: source-order only, never reorders, caps at 3 clips.
-- **Reframe, not letterbox.** `fit_mode = "blur"` fills the vertical frame with a blurred background behind the contained source (no black bars); `crop` and `pad` are also available.
+- **Reframe, not letterbox.** `fit_mode = "blur"` fills the vertical frame with a blurred background behind the contained source (no black bars); `crop` and `pad` are also available; `subject` crops to the window perception picked for each clip so the subject survives the crop.
 - **Finished audio.** The final mix is loudness-normalized (EBU R128, `loudness_lufs`) and an optional `music_path` is mixed in, ducked under the voice — so silent cards don't drop out.
 - **Styled, burned-in captions** on the final timeline via libass `force_style` (`caption_style`).
 - **Title/bridge cards** draw their text with `drawtext` using an auto-detected (or configured) font; with no font they fall back to a clean color slate (text still lives in the SVG sidecar) — deterministic, never a crash.
@@ -294,6 +418,19 @@ The dashboard distinguishes **pending** edits (recorded since the last assemble 
 ## Captions, Frames, And Visual Drafts
 
 Video Review OS does not stop at transcript text.
+
+Caption timing follows subtitle practice rather than raw character counts. Cues break at sentence stops and clause boundaries so each one is a phrase, not an arbitrary 42 characters; they wrap to at most two balanced lines that fit the safe area on a phone, preferring a break at punctuation; and each cue is held long enough to actually read — at least `min_seconds`, and never faster than `max_reading_cps` characters per second. Timing is stretched only into the gap that follows, so a cue can never overlap the next one or run past the clip.
+
+```toml
+[captions]
+max_chars = 42                 # hard ceiling for a whole cue
+max_seconds = 3.5
+min_seconds = 1.0              # no strobing one-word flashes
+max_lines = 2
+max_chars_per_line = 21
+max_reading_cps = 17.0
+break_on_clauses = true
+```
 
 For each visible candidate, it can create:
 
@@ -417,6 +554,8 @@ video-review-os --config config.toml post-queue projects/sample-video-abc123 --p
 
 ```bash
 video-review-os init-config --path config.toml
+video-review-os --config config.toml providers          # what is pluggable, and what is active
+video-review-os --config config.toml providers --json
 video-review-os --config config.toml scan
 video-review-os --config config.toml ingest raw/video.mp4
 video-review-os --config config.toml transcribe projects/sample-video-abc123
@@ -425,6 +564,8 @@ video-review-os --config config.toml draft-copy projects/sample-video-abc123
 video-review-os --config config.toml tag projects/sample-video-abc123
 video-review-os --config config.toml captions projects/sample-video-abc123
 video-review-os --config config.toml scenes projects/sample-video-abc123
+video-review-os --config config.toml perceive projects/sample-video-abc123
+video-review-os --config config.toml perceive projects/sample-video-abc123 --dry-run
 video-review-os --config config.toml visuals projects/sample-video-abc123
 video-review-os --config config.toml silence projects/sample-video-abc123
 video-review-os --config config.toml speech-search projects/sample-video-abc123 "pricing was easy"
@@ -466,8 +607,9 @@ video-review-os --config config.toml approve-assembly projects/sample-video-abc1
 video-review-os --config config.toml post-queue projects/sample-video-abc123 --platform generic
 video-review-os --config config.toml assembly-post-queue projects/sample-video-abc123 --platform generic
 video-review-os --config config.toml dashboard
-video-review-os --config config.toml run-once            # ingest -> ... -> storyboard -> assemble
-video-review-os --config config.toml run-once --render   # also renders the assembled drafts
+video-review-os --config config.toml run-once              # ingest -> ... -> storyboard -> assemble
+video-review-os --config config.toml run-once --render     # also renders the assembled drafts
+video-review-os --config config.toml run-once --no-perception
 video-review-os --config config.toml watch --interval 60
 ```
 
@@ -526,10 +668,39 @@ roster = []   # performer names matched (whole-word) in filename + transcript
 venues = []   # venue names matched the same way
 buckets = ["broll_trending", "real_gfa", "direct_camera", "broll_own_audio", "broll_no_text_trending"]
 default_bucket = "broll_trending"
+max_topics = 6   # per-clip keyword topics in the v2 record
+
+[plugins]
+# Third-party providers. Modules are imported at startup; installed packages can also
+# advertise a "video_review_os.providers" entry point. `providers` lists everything.
+modules = []
+use_entry_points = true
+
+[perception]
+provider = "fallback"   # fallback, openai-compatible, generic-http
+include_decisions = ["keep", "trim", "review"]
+target_aspect = "9:16"
+sample_fps = 4.0        # deterministic sampling budget — signal, not fidelity
+sample_width = 48
+sample_height = 27
+max_frames = 48
+# For provider = "openai-compatible": point base_url at anything speaking that shape,
+# local or hosted. The model is a config string; there is no vendor branch in the code.
+base_url_env = "VIDEO_REVIEW_VISION_BASE_URL"
+api_key_env = "VIDEO_REVIEW_VISION_API_KEY"
+model = ""
+max_frames_per_clip = 3
+areas = ["office", "studio", "venue", "stage", "dance_floor", "outside", "vehicle", "home", "kitchen", "gym", "retail"]
+max_objects = 8
 
 [captions]
-max_chars = 42
+max_chars = 42                 # hard ceiling for a whole cue
 max_seconds = 3.5
+min_seconds = 1.0              # no strobing one-word flashes
+max_lines = 2                  # never more than two lines on screen
+max_chars_per_line = 21        # keeps a line inside the safe area on a phone
+max_reading_cps = 17.0         # characters per second a viewer can comfortably read
+break_on_clauses = true        # split at punctuation/conjunctions, not mid-phrase
 include_decisions = ["keep", "trim", "review"]
 
 [scenes]
@@ -566,7 +737,8 @@ title_card_position = "tail"   # head | tail | none — "tail" keeps the hook up
 width = 1080
 height = 1920
 fps = 30
-fit_mode = "blur"              # blur | crop | pad — fills the vertical frame without black bars
+fit_mode = "blur"              # blur | crop | pad | subject — how source aspect fills the frame
+                               # "subject" uses the perception reframe window per clip
 card_background = "#111827"
 card_text_color = "#ffffff"
 card_font_path = ""   # blank = auto-detect a system font; cards draw their text into the video
@@ -602,6 +774,8 @@ include_decisions = ["keep", "trim", "review"]
 
 ```text
 src/video_review_os/
+  providers.py        # capability -> named implementation registry (plugin discovery)
+  perception.py       # visual attributes + subject-aware reframe window
   ingest.py
   transcribe.py
   diarization.py
@@ -628,12 +802,61 @@ src/video_review_os/
   posting.py
   export.py
   cli.py
+plugin/               # harness plugin: portable skills + MCP server
+  skills/             # SKILL.md files (Claude Code, Codex, Gemini CLI, Cursor, Copilot)
+  mcp/server.py       # stdlib-only MCP server over stdio
+  commands/
 tests/
 examples/
 docs/diagrams/
 ```
 
 ## Artifact Examples
+
+`perception.json`:
+
+```json
+{
+  "schema_version": "video_review_os.perception.v1",
+  "project_id": "sample-video-abc123",
+  "provider": "fallback",
+  "status": "ok",
+  "target_aspect": "9:16",
+  "clips": [
+    {
+      "clip_id": "clip-001",
+      "decision": "keep",
+      "status": "ok",
+      "visual": {
+        "shot_type": "unknown",
+        "scene_type": "talking_head",
+        "setting": "unknown",
+        "people_count": "unknown",
+        "camera_motion": "static",
+        "motion_energy": "low",
+        "text_on_screen": false,
+        "exposure": "ok",
+        "contrast": "normal",
+        "saturation": "normal",
+        "subject_region": "left",
+        "subject_x_pct": 0.2575,
+        "objects": [],
+        "confidence": 0.45,
+        "evidence": ["luma-grid", "speech+motion"]
+      },
+      "reframe": {
+        "needed": true,
+        "target_aspect": "9:16",
+        "method": "saliency-energy",
+        "crop": {"x_pct": 0.1842, "y_pct": 0.0, "w_pct": 0.3164, "h_pct": 1.0},
+        "confidence": 0.55,
+        "reason": "Saliency-weighted window."
+      },
+      "quality_flags": []
+    }
+  ]
+}
+```
 
 `visuals.json`:
 

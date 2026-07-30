@@ -26,6 +26,9 @@ from .utils import atomic_write_json, compute_transcript_hash, read_json, utc_no
 SPEAKER_ROLES_SCHEMA_VERSION = "video_review_os.speaker_roles.v1"
 
 
+PROVIDER_KIND = "diarization"
+
+
 class DiarizationProvider(ABC):
     @abstractmethod
     def diarize(self, transcript: dict[str, Any]) -> dict[str, Any]:
@@ -96,13 +99,36 @@ class GenericHttpDiarizationProvider(DiarizationProvider):
         return {"provider": "generic-http", "status": "ok", "speaker_ids": speaker_ids}
 
 
+def register_builtin_providers() -> None:
+    from . import providers
+
+    providers.register(
+        PROVIDER_KIND,
+        "none",
+        lambda _config: NoneDiarizationProvider(),
+        summary="Diarization off. Transcripts stay valid without speaker ids.",
+        source="builtin",
+        fallback=True,
+    )
+    for alias in ("", "off", "disabled", "fallback"):
+        providers.register_alias(PROVIDER_KIND, alias, "none")
+    providers.register(
+        PROVIDER_KIND,
+        "generic-http",
+        GenericHttpDiarizationProvider,
+        summary="POST the transcript to your own diarization endpoint.",
+        source="builtin",
+        requires=("requests",),
+    )
+
+
 def provider_for(config: DiarizationConfig) -> DiarizationProvider:
-    provider = (config.provider or "none").strip().lower()
-    if provider in {"", "none", "off", "disabled"}:
-        return NoneDiarizationProvider()
-    if provider == "generic-http":
-        return GenericHttpDiarizationProvider(config)
-    return NoneDiarizationProvider(f"Unknown diarization provider: {config.provider}")
+    from . import providers
+
+    providers.ensure_builtins()
+    if providers.spec_for(PROVIDER_KIND, config.provider or "none") is None:
+        return NoneDiarizationProvider(f"Unknown diarization provider: {config.provider}")
+    return providers.resolve(PROVIDER_KIND, config, name=(config.provider or "none"))
 
 
 def diarize_project(project_dir: Path, config: VideoReviewConfig) -> Path:

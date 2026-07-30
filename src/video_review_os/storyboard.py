@@ -22,6 +22,9 @@ from .config import StoryboardConfig, VideoReviewConfig
 from .utils import atomic_write_json, read_json, utc_now_iso
 
 
+PROVIDER_KIND = "storyboard"
+
+
 class StoryboardProvider:
     def propose(self, clips: dict[str, Any], config: VideoReviewConfig) -> dict[str, Any]:
         raise NotImplementedError
@@ -73,10 +76,32 @@ class GenericHttpStoryboardProvider(StoryboardProvider):
         }
 
 
+def register_builtin_providers() -> None:
+    from . import providers
+
+    providers.register(
+        PROVIDER_KIND,
+        "fallback",
+        lambda _config: FallbackStoryboardProvider(),
+        summary="One assembly per non-reject clip.",
+        source="builtin",
+        fallback=True,
+    )
+    providers.register(
+        PROVIDER_KIND,
+        "generic-http",
+        GenericHttpStoryboardProvider,
+        summary="POST the clips artifact to your own storyboard endpoint.",
+        source="builtin",
+        requires=("requests",),
+    )
+
+
 def provider_for(config: StoryboardConfig) -> StoryboardProvider:
-    if config.provider.strip().lower() == "generic-http":
-        return GenericHttpStoryboardProvider(config)
-    return FallbackStoryboardProvider()
+    from . import providers
+
+    providers.ensure_builtins()
+    return providers.resolve(PROVIDER_KIND, config)
 
 
 def fallback_storyboard(clips: dict[str, Any], config: VideoReviewConfig) -> dict[str, Any]:

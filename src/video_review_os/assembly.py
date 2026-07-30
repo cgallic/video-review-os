@@ -23,6 +23,7 @@ from typing import Any
 
 from .config import VideoReviewConfig
 from .edits import edits_for_assembly, load_assembly_edits
+from .perception import read_perception
 from .silence import load_silence_intervals
 from .utils import atomic_write_json, clamp, ensure_dir, read_json, sha256_text, utc_now_iso
 from .visuals import card_svg
@@ -43,13 +44,23 @@ def assembly_signature(assembly: dict[str, Any]) -> str:
         if segment.get("kind") == "source":
             # Sign on CONTENT (source hash + range), not on the internal clip id — re-running
             # clip selection can renumber clips without changing the actual footage.
-            parts.append(
-                "S|{sha}|{start:.3f}|{end:.3f}".format(
-                    sha=segment.get("source_sha256", ""),
-                    start=float(segment.get("start", 0.0)),
-                    end=float(segment.get("end", 0.0)),
-                )
+            part = "S|{sha}|{start:.3f}|{end:.3f}".format(
+                sha=segment.get("source_sha256", ""),
+                start=float(segment.get("start", 0.0)),
+                end=float(segment.get("end", 0.0)),
             )
+            # A reframe window changes what the viewer sees, so it must change the
+            # signature (invariant #3). Appended only when one exists, so segments
+            # without perception sign byte-identically to before this feature.
+            crop = (segment.get("reframe") or {}).get("crop")
+            if crop:
+                part += "|R|{x:.4f}|{y:.4f}|{w:.4f}|{h:.4f}".format(
+                    x=float(crop.get("x_pct", 0.0)),
+                    y=float(crop.get("y_pct", 0.0)),
+                    w=float(crop.get("w_pct", 1.0)),
+                    h=float(crop.get("h_pct", 1.0)),
+                )
+            parts.append(part)
         else:
             parts.append(
                 "C|{kind}|{text}|{dur:.3f}".format(
@@ -311,6 +322,13 @@ def build_assemblies(project_dir: Path, config: VideoReviewConfig) -> Path:
     cards_dir = project_dir / "assemblies" / "cards"
     assemblies: list[dict[str, Any]] = []
     dropped_summaries: list[dict[str, Any]] = []
+    # Perception is optional: with no perception.json this map is empty and segments
+    # carry no reframe window, exactly as before.
+    reframe_by_clip = {
+        clip_id: record["reframe"]
+        for clip_id, record in read_perception(project_dir).items()
+        if (record.get("reframe") or {}).get("needed") and (record.get("reframe") or {}).get("crop")
+    }
     for entry in storyboard.get("assemblies", []):
         assembly, dropped = _resolve_assembly(
             entry,
@@ -320,6 +338,7 @@ def build_assemblies(project_dir: Path, config: VideoReviewConfig) -> Path:
             silence_intervals,
             edits=edits_for_assembly(edits_doc, entry.get("assembly_id", "asm-000")),
             media_duration=media_duration,
+            reframe_by_clip=reframe_by_clip,
         )
         if assembly is not None:
             assemblies.append(assembly)
@@ -365,6 +384,7 @@ def _resolve_assembly(
     silence_intervals: list[dict[str, Any]] | None = None,
     edits: list[dict[str, Any]] | None = None,
     media_duration: float | None = None,
+    reframe_by_clip: dict[str, dict[str, Any]] | None = None,
 ) -> tuple[dict[str, Any] | None, dict[str, Any]]:
     """Resolve one storyboard entry. Returns ``(assembly_or_none, dropped_summary)`` —
     the summary always reports which ordered members were dropped (reject or missing)
@@ -444,6 +464,14 @@ def _resolve_assembly(
     source_segments = [seg for seg in segments if seg.get("kind") == "source"]
     if not source_segments:
         return None, dropped_summary
+
+    # Attach the subject-aware reframe window perception computed for each clip. The
+    # renderer only honours it under fit_mode = "subject"; carrying it always keeps the
+    # artifact self-describing and lets a human see the framing decision before render.
+    for segment in source_segments:
+        window = (reframe_by_clip or {}).get(str(segment.get("from_clip_id")))
+        if window:
+            segment["reframe"] = window
 
     total_duration = sum(
         (float(seg["end"]) - float(seg["start"])) if seg["kind"] == "source" else float(seg.get("duration", 0.0))
