@@ -306,6 +306,35 @@ class DashboardApiHandler(http.server.SimpleHTTPRequestHandler):
         )
         return {"renders_path": str(path)}
 
+    def _api_review_check(self, body: dict[str, Any]) -> dict[str, Any]:
+        from .production_review import record_review_check
+
+        project_dir = self._project_dir(body)
+        evidence = body.get("evidence") or []
+        if isinstance(evidence, str):
+            evidence = [evidence]
+        if not isinstance(evidence, list):
+            raise ApiError(400, "'evidence' must be a string or list")
+        path = record_review_check(
+            project_dir,
+            _required_str(body, "check_id"),
+            _required_str(body, "status"),
+            reviewer=str(body.get("reviewer") or "dashboard"),
+            evidence=[str(item) for item in evidence],
+            notes=str(body.get("notes") or ""),
+        )
+        return {"review_path": str(path)}
+
+    def _api_review_finalize(self, body: dict[str, Any]) -> dict[str, Any]:
+        from .production_review import finalize_review
+
+        project_dir = self._project_dir(body)
+        path = finalize_review(
+            project_dir,
+            reviewer=str(body.get("reviewer") or "dashboard"),
+        )
+        return {"review_packet_path": str(path)}
+
 
 def _required_str(body: dict[str, Any], key: str) -> str:
     value = str(body.get(key, "")).strip()
@@ -322,6 +351,8 @@ _API_ROUTES: dict[str, Callable[[DashboardApiHandler, dict[str, Any]], dict[str,
     "/api/clear-edits": DashboardApiHandler._api_clear_edits,
     "/api/reassemble": DashboardApiHandler._api_reassemble,
     "/api/render": DashboardApiHandler._api_render,
+    "/api/review-check": DashboardApiHandler._api_review_check,
+    "/api/review-finalize": DashboardApiHandler._api_review_finalize,
 }
 
 

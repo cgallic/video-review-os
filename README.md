@@ -44,6 +44,8 @@ Video Review OS is for the first-pass review work that happens before a clip bec
 - Classify candidate/quote intent and score them against platform profiles (TikTok, testimonial, ad hook, case study) as an additive layer on top of the quality gate.
 - Dedupe near-identical or overlapping quotes — within a project or across the whole library — and surface the best version of a topic.
 - Track lineage from source video through transcript, quote, candidate, storyboard, assembly, render, and post queue, and detect when an upstream change leaves an approval or quote stale.
+- Ingest local files, direct media URLs, Google Drive files, or Descript compositions into the same normalized project format.
+- Run configurable, evidence-backed production reviews for full-length deliverables in addition to the short-clip workflow.
 - Export evidence-backed quote banks, hooks, ad briefs, and Brain/Kai handoff bundles as local files. Nothing here publishes.
 
 ## What You Get From One Run
@@ -83,6 +85,55 @@ Video Review OS is for the first-pass review work that happens before a clip bec
 | `dashboard/index.html` | Static mobile-friendly dashboard for human review. |
 | `approvals.json` | Local approval state tied to the exact source clip and time range. |
 | `post_queue.json` | Manual post queue for approved rendered clips. Auto-publishing remains disabled. |
+| `ingestion.json` | Provider-neutral provenance for local, HTTP, Google Drive, or Descript ingestion. |
+| `production_analysis.json` | Export/audio/black-frame/freeze/cut/silence findings plus sampled visual-review frames. |
+| `production_review.json` | Configurable human/assisted/machine checklist with evidence and exact-source binding. |
+| `production_review_packet.json` | Hash-bound approved review packet. It never publishes or changes an external system. |
+
+## General Production Review Workflow
+
+`production-review` is the full-length deliverable workflow. It does not replace the existing short-clip pipeline.
+
+```powershell
+# Local export, retaining its editable-project provenance
+video-review-os production-review .\final.mp4 `
+  --editable-source-url "https://editor.example/project/123" `
+  --external-ref "work_item=external-123" `
+  --editor "Editor" `
+  --reviewer "Reviewer"
+
+# Google Drive
+video-review-os production-review "https://drive.google.com/file/d/.../view" `
+  --provider google-drive `
+  --name final.mp4
+
+# Descript: publish and download the selected composition, then review that exact file
+$env:DESCRIPT_API_TOKEN = "..."
+video-review-os production-review `
+  "https://web.descript.com/<project-uuid>/<composition-id>" `
+  --provider descript `
+  --descript-resolution 1080p
+```
+
+The built-in podcast profile checks export specification, audio integrity, speaker leveling, A/V sync, color and lighting, skin retouch, framing, natural eye contact, multicam cadence, brand treatment, dialogue edits, and chapters. A neutral `review_profile.v1` JSON can replace it for another production type.
+
+Technical analysis prepares timestamped findings and sampled frames:
+
+```powershell
+video-review-os review-analyze <project>
+```
+
+Reviewers record evidence-backed decisions and finalize only after every configured check passes:
+
+```powershell
+video-review-os review-check <project> audio_integrity pass `
+  --reviewer "Reviewer" `
+  --evidence "production_analysis.json#audio_integrity"
+
+video-review-os review-finalize <project> --reviewer "Reviewer"
+```
+
+Descript’s API is asynchronous. Video Review OS starts a publish job, polls it, and downloads the resulting signed media URL. The editable Descript project remains provenance; the downloaded file hash is the reviewed artifact. API tokens are read from the environment and are never stored in review artifacts.
 
 ## Pipeline
 

@@ -1,0 +1,20 @@
+{
+  "schema_version": "video_review_os.review_profile.v1",
+  "profile_id": "podcast_full_episode.v1",
+  "label": "Podcast full episode",
+  "checks": [
+    ["source_identity", "Correct source and final export", "machine"],
+    ["export_spec", "Export resolution, format, and aspect ratio", "machine"],
+    ["audio_integrity", "Noise, echo, hiss, clicks, and clipping", "assisted"],
+    ["speaker_leveling", "Speaker leveling and mastering", "assisted"],
+    ["av_sync", "Audio and video synchronization", "assisted"],
+    ["color_lighting", "Color, exposure, and lighting consistency", "assisted"],
+    ["skin_retouch", "Natural skin retouch and distracting shine", "human"],
+    ["framing_composition", "Framing, crop, zoom, and composition", "assisted"],
+    ["natural_eye_contact", "Natural gaze without eye-contact artifacts", "human"],
+    ["multicam_cadence", "Multicam cuts and reaction-shot cadence", "human"],
+    ["brand_treatment", "Brand palette and graphic treatment", "human"],
+    ["dialogue_edits", "Dialogue, pauses, fillers, and regenerated words", "human"],
+    ["chapters_markers", "Chapter markers and topic-change timing", "human"]
+  ]
+}

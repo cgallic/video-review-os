@@ -286,6 +286,45 @@ def test_approve_unknown_clip_400s(server):
     assert "clip-999" in payload["error"]
 
 
+# ---------------------------------------------------------------- production review
+
+
+def test_production_review_check_api_writes_evidence(server, config, project):
+    from video_review_os.production_review import initialize_review
+
+    initialize_review(project, reviewer="Reviewer")
+    status, payload = _post(
+        server,
+        "/api/review-check",
+        {
+            "project": PROJECT_ID,
+            "check_id": "audio_integrity",
+            "status": "pass",
+            "reviewer": "Reviewer",
+            "evidence": ["timestamp:00:00-00:40"],
+        },
+    )
+    assert status == 200 and payload["ok"] is True
+    review = read_json(project / "production_review.json")
+    check = next(item for item in review["checks"] if item["id"] == "audio_integrity")
+    assert check["status"] == "pass"
+    assert check["evidence"] == ["timestamp:00:00-00:40"]
+    assert _dashboard_project(config)["production_review"]["decision"] == "pending"
+
+
+def test_production_review_finalize_api_blocks_pending_checks(server, project):
+    from video_review_os.production_review import initialize_review
+
+    initialize_review(project, reviewer="Reviewer")
+    status, payload = _post(
+        server,
+        "/api/review-finalize",
+        {"project": PROJECT_ID, "reviewer": "Reviewer"},
+    )
+    assert status == 400
+    assert "pending=" in payload["error"]
+
+
 # ---------------------------------------------------------------- speech clip creation
 
 

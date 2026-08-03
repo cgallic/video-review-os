@@ -105,7 +105,8 @@ def scene_frame_times(start: float, end: float, count: int) -> list[float]:
 
 def extract_frame(video_path: Path, output_path: Path, timestamp: float, config: VideoReviewConfig) -> None:
     ensure_dir(output_path.parent)
-    tmp_path = output_path.with_suffix(output_path.suffix + ".tmp")
+    # Keep the real image extension last so ffmpeg can infer the output muxer.
+    tmp_path = output_path.with_name(f"{output_path.stem}.tmp{output_path.suffix}")
     command = [
         config.media.ffmpeg_path,
         "-hide_banner",
